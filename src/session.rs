@@ -79,6 +79,16 @@ fn lock_path(name: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(dir).join(format!("airlock-{name}.lock")))
 }
 
+/// Throwaway sessions get a new name every time, so their lock file would never be used again.
+struct Forget<'a>(&'a str);
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        if let (true, Ok(path)) = (self.0.starts_with("tmp-"), lock_path(self.0)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Removes the session's containers when dropped, so every exit path cleans up.
 struct Cleanup(String);
 impl Drop for Cleanup {
@@ -241,7 +251,7 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         check_url(url)?;
     }
 
-    let _lock = step("host checks", || {
+    let lock = step("host checks", || {
         has_podman()?;
         wayland_socket()?;
         if bay.containment == Containment::Kvm {
@@ -251,9 +261,9 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         // it if we die; `running` then still catches a session whose launcher is gone.
         let lock = OpenOptions::new().create(true).write(true).truncate(false).open(lock_path(name)?)?;
         ensure!(lock.try_lock().is_ok() && !running()?.iter().any(|n| n == name), "'{name}' is already running");
-        lock.set_len(0)?; // forget a stop note left for an earlier session
         Ok(lock)
     })?;
+    let _forget = Forget(name);
     let tag = step("images", || images::ensure(bay, false))?;
     // An image is built once and then reused, so nothing else would say that the browser in it has aged.
     if let Some(days) = images::age_days(&tag).ok().filter(|days| *days > STALE_DAYS) {
@@ -276,6 +286,7 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         Some(disk) => kvm_app(name, bay, disk, url)?,
         None => podman_app(name, bay, &tag, url)?,
     };
+    lock.set_len(0)?; // a stop note only counts once this browser exists
     step("launch", || capture(&mut cmd))?;
     // Blocks until the browser exits, the bay is stopped, or Ctrl-C ends the wait.
     let code = podman().args(["wait", &app_name(name)]).stderr(std::process::Stdio::null()).output();
@@ -301,9 +312,19 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
 /// because that launcher may no longer be alive.
 pub fn stop(name: &str) -> Result<()> {
     check_name(name)?;
-    ensure!(exists(&app_name(name)) || exists(&gateway_name(name)), "'{name}' is not running");
-    let _ = std::fs::write(lock_path(name)?, "stop"); // tells the launcher this end was asked for
-    run(podman().args(["rm", "--force", "--time=3", "--ignore", &app_name(name)]).stdout(std::process::Stdio::null()))?;
+    let browser = exists(&app_name(name));
+    ensure!(browser || exists(&gateway_name(name)), "'{name}' is not running");
+    // Tell the launcher this end was asked for. Only when there is a browser to end, and taken
+    // back if ending it fails, so the note cannot outlive the stop and excuse a later crash.
+    let note = lock_path(name)?;
+    if browser {
+        let _ = std::fs::write(&note, "stop");
+    }
+    let removed = run(podman().args(["rm", "--force", "--time=3", "--ignore", &app_name(name)]).stdout(std::process::Stdio::null()));
+    if removed.is_err() {
+        let _ = std::fs::write(&note, "");
+    }
+    removed?;
     remove(&[&gateway_name(name)]);
     Ok(())
 }
