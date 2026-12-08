@@ -7,7 +7,7 @@ use crate::bay::{check_name, check_url, slug, Bay, Containment, Route};
 use crate::images::{self, capture, podman, run};
 use anyhow::{ensure, Context, Result};
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     path::{Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -70,6 +70,13 @@ fn remove(containers: &[&str]) {
     for container in containers {
         let _ = podman().args(["rm", "--force", "--time=0", "--ignore", container]).output();
     }
+}
+
+/// The launcher holds a lock on this file for the life of a session, and `stop` writes a note into
+/// it, so the launcher can tell a browser that was stopped on purpose from one that crashed.
+fn lock_path(name: &str) -> Result<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    Ok(PathBuf::from(dir).join(format!("airlock-{name}.lock")))
 }
 
 /// Removes the session's containers when dropped, so every exit path cleans up.
@@ -242,9 +249,9 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         }
         // One launcher per name. The lock is held until this function returns, and the kernel frees
         // it if we die; `running` then still catches a session whose launcher is gone.
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-        let lock = File::create(PathBuf::from(dir).join(format!("airlock-{name}.lock")))?;
+        let lock = OpenOptions::new().create(true).write(true).truncate(false).open(lock_path(name)?)?;
         ensure!(lock.try_lock().is_ok() && !running()?.iter().any(|n| n == name), "'{name}' is already running");
+        lock.set_len(0)?; // forget a stop note left for an earlier session
         Ok(lock)
     })?;
     let tag = step("images", || images::ensure(bay, false))?;
@@ -273,15 +280,20 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     // Blocks until the browser exits, the bay is stopped, or Ctrl-C ends the wait.
     let code = podman().args(["wait", &app_name(name)]).stderr(std::process::Stdio::null()).output();
     let code = code.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    if !matches!(code.as_str(), "0" | "") {
+    // Normal ways out: a clean exit, a wait that was itself ended (Ctrl-C, empty code), and `airlock stop`,
+    // which kills the browser and so leaves an exit code that looks like a crash.
+    let stopped = lock_path(name).and_then(|path| Ok(std::fs::metadata(path)?.len() > 0)).unwrap_or(false);
+    let failed = !stopped && !matches!(code.as_str(), "0" | "");
+    if failed {
         // The container is about to be removed; keep the end of its output so a crash can be diagnosed.
         if let Ok(logs) = podman().args(["logs", "--tail=15", &app_name(name)]).output() {
             say(format_args!("{}{}", String::from_utf8_lossy(&logs.stdout), String::from_utf8_lossy(&logs.stderr)));
         }
-        say(format_args!("browser exited with status {code}"));
     }
     drop(_cleanup);
     say(format_args!("[ ok ] session ended, sandbox destroyed"));
+    // Reported as our own failure, so a script can tell a crash from a clean exit.
+    ensure!(!failed, "browser exited with status {code}");
     Ok(())
 }
 
@@ -290,6 +302,7 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
 pub fn stop(name: &str) -> Result<()> {
     check_name(name)?;
     ensure!(exists(&app_name(name)) || exists(&gateway_name(name)), "'{name}' is not running");
+    let _ = std::fs::write(lock_path(name)?, "stop"); // tells the launcher this end was asked for
     run(podman().args(["rm", "--force", "--time=3", "--ignore", &app_name(name)]).stdout(std::process::Stdio::null()))?;
     remove(&[&gateway_name(name)]);
     Ok(())
