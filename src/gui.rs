@@ -75,6 +75,8 @@ struct App {
     sessions: BTreeMap<String, Running>,
     /// Bays running that this window did not start (for example, left over from a previous window).
     external: Vec<String>,
+    /// Bays being stopped right now.
+    stopping: Vec<String>,
     /// Host requirements as (what to say when it is missing, whether it is met).
     host: [(&'static str, bool); 3],
 }
@@ -94,6 +96,8 @@ enum Message {
     Delete,
     Launch,
     Stop,
+    /// A stop finished: the bay's name, and what went wrong if anything did.
+    Stopped(String, Result<(), String>),
     Tick,
     /// The window draws its own title bar, so it handles these itself.
     Drag,
@@ -130,6 +134,7 @@ impl App {
             error,
             sessions: BTreeMap::new(),
             external: session::running().unwrap_or_default(),
+            stopping: Vec::new(),
             host: [
                 ("podman is not installed", has("podman")),
                 ("/dev/kvm is not usable, so KVM browsers cannot start", std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()),
@@ -265,7 +270,7 @@ impl App {
             _ => {}
         }
         self.error = None;
-        if matches!(message, Message::Select(_) | Message::Launch | Message::Stop | Message::Delete) {
+        if matches!(message, Message::Select(_) | Message::Launch | Message::Delete) {
             // Browsers started outside this window come and go without telling it.
             self.external = session::running().unwrap_or_default();
         }
@@ -314,14 +319,23 @@ impl App {
                 self.tick();
                 Ok(())
             }
-            Message::Stop => match &self.selected {
-                Some(name) => {
-                    let stopped = session::stop(name);
-                    self.external = session::running().unwrap_or_default();
-                    stopped
+            Message::Stop => match self.selected.clone() {
+                Some(name) if !self.stopping.contains(&name) => {
+                    // podman can take seconds to stop a browser, so it works on its own thread
+                    // and the window stays alive meanwhile.
+                    self.stopping.push(name.clone());
+                    let (done, result) = iced::futures::channel::oneshot::channel();
+                    let bay = name.clone();
+                    std::thread::spawn(move || done.send(session::stop(&bay).map_err(|e| format!("{e:#}"))));
+                    return Task::perform(result, move |stopped| Message::Stopped(name.clone(), stopped.unwrap_or_else(|_| Err("stopping was interrupted".into()))));
                 }
-                None => Ok(()),
+                _ => Ok(()),
             },
+            Message::Stopped(name, stopped) => {
+                self.stopping.retain(|n| *n != name);
+                self.external = session::running().unwrap_or_default();
+                stopped.map_err(anyhow::Error::msg)
+            }
             Message::Delete => self.delete(),
             Message::Drag | Message::Resize | Message::Minimize | Message::Maximize | Message::Close => Ok(()), // handled above
             #[cfg(debug_assertions)]
@@ -464,6 +478,8 @@ impl App {
         let primary = if starting {
             // Nothing to stop yet; the steps on the right show what it is doing.
             button(text("Starting…").font(BOLD).size(14)).padding([9, 28]).style(|_, s| solid(ACCENT, s))
+        } else if self.selected.as_ref().is_some_and(|n| self.stopping.contains(n)) {
+            button(text("Stopping…").font(BOLD).size(14)).padding([9, 28]).style(|_, s| solid(RED, s))
         } else if running {
             button(text("Stop").font(BOLD).size(14)).padding([9, 28]).style(|_, s| solid(RED, s)).on_press(Message::Stop)
         } else {
@@ -609,6 +625,7 @@ mod tests {
             error: None,
             sessions: BTreeMap::new(),
             external: Vec::new(),
+            stopping: Vec::new(),
             host: [("", true); 3],
         }
     }
@@ -681,6 +698,20 @@ mod tests {
             app.draft = Bay { containment: Containment::Podman, ..saved };
             assert!(app.save().is_ok(), "nothing saved yet, so nothing to hide");
         });
+    }
+
+    #[test]
+    fn a_finished_stop_updates_the_window() {
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = app(&["audit-ghost"], Some("audit-ghost"));
+        app.external = vec!["audit-ghost".to_string()];
+        app.stopping = vec!["audit-ghost".to_string()];
+        let _ = app.update(Message::Stop); // a second click while it is stopping does nothing
+        assert_eq!(app.stopping, ["audit-ghost"]);
+        let _ = app.update(Message::Stopped("audit-ghost".to_string(), Err("podman said no".to_string())));
+        assert!(app.stopping.is_empty());
+        assert!(!app.is_running("audit-ghost"), "the list of running browsers was not rechecked");
+        assert_eq!(app.error.as_deref(), Some("podman said no"));
     }
 
     #[test]
