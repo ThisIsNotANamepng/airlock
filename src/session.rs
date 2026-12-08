@@ -43,7 +43,16 @@ fn step<T>(label: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
-fn wayland_socket() -> Result<PathBuf> {
+pub fn has_podman() -> Result<()> {
+    capture(podman().arg("--version")).map(drop).context("podman is not installed")
+}
+
+pub fn has_kvm() -> Result<()> {
+    let kvm = OpenOptions::new().read(true).write(true).open("/dev/kvm");
+    kvm.map(drop).context("cannot open /dev/kvm: enable virtualization and add yourself to the kvm group")
+}
+
+pub fn wayland_socket() -> Result<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
     let display = std::env::var_os("WAYLAND_DISPLAY").context("WAYLAND_DISPLAY is not set: Airlock needs a Wayland session")?;
     let socket = PathBuf::from(dir).join(display);
@@ -226,10 +235,10 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     }
 
     let _lock = step("host checks", || {
-        capture(podman().arg("--version")).context("podman is not installed")?;
+        has_podman()?;
         wayland_socket()?;
         if bay.containment == Containment::Kvm {
-            OpenOptions::new().read(true).write(true).open("/dev/kvm").context("cannot open /dev/kvm: enable virtualization and add yourself to the kvm group")?;
+            has_kvm()?;
         }
         // One launcher per name. The lock is held until this function returns, and the kernel frees
         // it if we die; `running` then still catches a session whose launcher is gone.

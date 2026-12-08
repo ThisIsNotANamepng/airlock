@@ -80,6 +80,14 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The rules for the name of a new saved bay. The command line and the window both use this.
+pub fn check_new_name(name: &str, bays: &BTreeMap<String, Bay>) -> Result<()> {
+    check_name(name)?;
+    ensure!(!name.starts_with("tmp-"), "names starting with 'tmp-' are reserved for throwaway sessions");
+    ensure!(!bays.contains_key(name), "a browser named '{name}' already exists");
+    Ok(())
+}
+
 impl Bay {
     pub fn check(&self) -> Result<()> {
         // The version becomes an image tag and a build argument.
@@ -167,6 +175,15 @@ mod tests {
         assert!(check_name("banking-2").is_ok());
         for bad in ["", "-x", "Bank", "a b", "a/b", "../x", &"x".repeat(33)] {
             assert!(check_name(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn new_names() {
+        let bays: BTreeMap<String, Bay> = [("banking".to_string(), bay(Browser::Firefox, Route::Direct))].into();
+        assert!(check_new_name("shopping", &bays).is_ok());
+        for bad in ["banking", "tmp-1", "Bank", ""] {
+            assert!(check_new_name(bad, &bays).is_err(), "{bad:?} accepted");
         }
     }
 

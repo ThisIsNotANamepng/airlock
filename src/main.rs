@@ -92,10 +92,8 @@ fn main() -> Result<()> {
             session::launch(&format!("tmp-{}", std::process::id()), &bay, url.as_deref())
         }
         Command::New { name, bay, persistent } => {
-            bay::check_name(&name)?;
-            ensure!(!name.starts_with("tmp-"), "names starting with 'tmp-' are reserved for throwaway sessions");
             let mut bays = bay::load()?;
-            ensure!(!bays.contains_key(&name), "a browser named '{name}' already exists");
+            bay::check_new_name(&name, &bays)?;
             bays.insert(name.clone(), bay.into_bay(persistent)?);
             bay::save(&bays)?;
             println!("saved browser '{name}'");

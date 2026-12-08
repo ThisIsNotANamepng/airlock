@@ -115,10 +115,6 @@ fn blank() -> Bay {
     Bay { browser: Browser::Firefox, version: "latest".into(), containment: Containment::Kvm, route: Route::Direct, vpn_interface: None, persistent: false, gpu: true }
 }
 
-fn has(program: &str) -> bool {
-    Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-}
-
 impl App {
     fn new() -> (Self, Task<Message>) {
         let (bays, error) = match bay::load() {
@@ -136,9 +132,10 @@ impl App {
             external: session::running().unwrap_or_default(),
             stopping: Vec::new(),
             host: [
-                ("podman is not installed", has("podman")),
-                ("/dev/kvm is not usable, so KVM browsers cannot start", std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()),
-                ("this is not a Wayland session", std::env::var_os("WAYLAND_DISPLAY").is_some()),
+                // The same checks a launch makes, so the window and a launch cannot disagree.
+                ("podman is not installed", session::has_podman().is_ok()),
+                ("/dev/kvm is not usable, so KVM browsers cannot start", session::has_kvm().is_ok()),
+                ("this is not a Wayland session", session::wayland_socket().is_ok()),
             ],
         };
         let first = app.bays.keys().next().cloned();
@@ -196,9 +193,7 @@ impl App {
                 name.clone()
             }
             None => {
-                bay::check_name(&self.name)?;
-                anyhow::ensure!(!self.name.starts_with("tmp-"), "names starting with 'tmp-' are reserved");
-                anyhow::ensure!(!bays.contains_key(&self.name), "a browser named '{}' already exists", self.name);
+                bay::check_new_name(&self.name, &bays)?;
                 self.name.clone()
             }
         };
