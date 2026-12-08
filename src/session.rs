@@ -28,6 +28,12 @@ fn say(line: std::fmt::Arguments) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
+/// Sandbox output with every control character but the line break removed. A compromised guest writes
+/// these logs, and with ESC and the C1 codes gone no terminal escape sequence can start.
+fn plain(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).chars().filter(|c| !c.is_control() || *c == '\n').collect()
+}
+
 /// Print a preflight step in the fixed format the GUI also reads: "[ .. ]", then "[ ok ]" or "[fail]".
 fn step<T>(label: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     say(format_args!("[ .. ] {label}"));
@@ -125,7 +131,7 @@ fn start_gateway(name: &str, bay: &Bay) -> Result<()> {
     };
     wait(limit, &format!("gateway did not report '{marker}'"), || {
         let logs = podman().args(["logs", &gw]).output()?;
-        let text = format!("{}{}", String::from_utf8_lossy(&logs.stdout), String::from_utf8_lossy(&logs.stderr));
+        let text = format!("{}{}", plain(&logs.stdout), plain(&logs.stderr));
         if text.contains(marker) {
             return Ok(true);
         }
@@ -298,7 +304,7 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     if failed {
         // The container is about to be removed; keep the end of its output so a crash can be diagnosed.
         if let Ok(logs) = podman().args(["logs", "--tail=15", &app_name(name)]).output() {
-            say(format_args!("{}{}", String::from_utf8_lossy(&logs.stdout), String::from_utf8_lossy(&logs.stderr)));
+            say(format_args!("{}{}", plain(&logs.stdout), plain(&logs.stderr)));
         }
     }
     drop(_cleanup);
@@ -356,6 +362,15 @@ mod tests {
         }
         assert_eq!(session_name("grafana"), None);
         assert_eq!(session_name("airlock-banking"), None);
+    }
+
+    #[test]
+    fn sandbox_output_cannot_drive_the_terminal() {
+        // Clipboard write (OSC 52), hyperlink (OSC 8), alternate screen, a raw C1 CSI byte and a UTF-8 C1 CSI.
+        let hostile = b"crash\n\x1b]52;c;ZXZpbA==\x07\x1b]8;;http://evil\x1b\\click\x1b[?1049h\x9b2J\xc2\x9b2J\r\x08\x7f";
+        let shown = plain(hostile);
+        assert!(shown.chars().all(|c| c == '\n' || !c.is_control()), "{shown:?}");
+        assert!(shown.starts_with("crash\n]52;c;"));
     }
 
     // These two decide whether a vpn session may start, so they are checked against real `ip` output.
