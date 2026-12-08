@@ -255,6 +255,10 @@ impl App {
             _ => {}
         }
         self.error = None;
+        if matches!(message, Message::Select(_) | Message::Launch | Message::Stop | Message::Delete) {
+            // Browsers started outside this window come and go without telling it.
+            self.external = session::running().unwrap_or_default();
+        }
         let result: anyhow::Result<()> = match message {
             Message::Select(name) => {
                 self.select(name);
@@ -301,7 +305,11 @@ impl App {
                 Ok(())
             }
             Message::Stop => match &self.selected {
-                Some(name) => session::stop(name),
+                Some(name) => {
+                    let stopped = session::stop(name);
+                    self.external = session::running().unwrap_or_default();
+                    stopped
+                }
                 None => Ok(()),
             },
             Message::Delete => self.delete(),
@@ -575,6 +583,36 @@ pub fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Tests that touch the data directory or run podman take this, because the data directory
+    /// is chosen by an environment variable that the whole test process shares.
+    static ENV: Mutex<()> = Mutex::new(());
+
+    fn app(bays: &[&str], selected: Option<&str>) -> App {
+        App {
+            bays: bays.iter().map(|n| (n.to_string(), blank())).collect(),
+            selected: selected.map(str::to_string),
+            name: String::new(),
+            draft: blank(),
+            interfaces: Vec::new(),
+            error: None,
+            sessions: BTreeMap::new(),
+            external: Vec::new(),
+            host: [("", true); 3],
+        }
+    }
+
+    #[test]
+    fn sessions_started_elsewhere_are_rechecked() {
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        // The window believes this bay is running, as it would after its browser closed by itself.
+        let mut app = app(&["audit-ghost"], Some("audit-ghost"));
+        app.external = vec!["audit-ghost".to_string()];
+        assert!(app.is_running("audit-ghost"));
+        let _ = app.update(Message::Select(Some("audit-ghost".to_string())));
+        assert!(!app.is_running("audit-ghost"), "still shown as running after a click");
+    }
 
     #[test]
     fn preflight_lines() {
