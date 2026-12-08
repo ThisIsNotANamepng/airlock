@@ -167,10 +167,17 @@ pub fn guest_disk(bay: &Bay, tag: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Where a persistent bay keeps its browser profile. KVM bays use a disk image, podman bays a directory.
-pub fn home_disk(name: &str) -> Result<PathBuf> {
+/// The folder of saved profiles. Owner-only, because profiles hold cookies and logins.
+fn homes() -> Result<PathBuf> {
     let homes = data_dir()?.join("homes");
     fs::create_dir_all(&homes)?;
+    fs::set_permissions(&homes, fs::Permissions::from_mode(0o700))?;
+    Ok(homes)
+}
+
+/// Where a persistent bay keeps its browser profile. KVM bays use a disk image, podman bays a directory.
+pub fn home_disk(name: &str) -> Result<PathBuf> {
+    let homes = homes()?;
     let disk = homes.join(format!("{name}.img"));
     if !disk.exists() {
         // shortcut: fixed 8 GiB sparse disk, make it a bay setting if someone fills one.
@@ -188,7 +195,7 @@ pub fn home_disk(name: &str) -> Result<PathBuf> {
 }
 
 pub fn home_dir(name: &str) -> Result<PathBuf> {
-    let dir = data_dir()?.join("homes").join(name);
+    let dir = homes()?.join(name);
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     Ok(dir)
