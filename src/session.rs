@@ -222,7 +222,7 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         if bay.containment == Containment::Kvm {
             OpenOptions::new().read(true).write(true).open("/dev/kvm").context("cannot open /dev/kvm: enable virtualization and add yourself to the kvm group")?;
         }
-        ensure!(!exists(&app_name(name)), "'{name}' is already running");
+        ensure!(!running()?.iter().any(|n| n == name), "'{name}' is already running");
         Ok(())
     })?;
     let tag = step("images", || images::ensure(bay, false))?;
@@ -231,7 +231,9 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         Containment::Podman => None,
     };
 
-    remove(&[&gateway_name(name)]); // a leftover from a crashed session
+    // Leftovers from a session whose launcher died or whose computer rebooted. Stopped containers
+    // still exist, so they are judged by "running" above and cleared here.
+    remove(&[&app_name(name), &gateway_name(name)]);
     let _cleanup = Cleanup(name.to_string());
     step(&format!("route {}", slug(&bay.route)), || start_gateway(name, bay))?;
 
@@ -255,11 +257,14 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Stop a running bay. The blocked `launch` then cleans up.
+/// Stop a running bay. The blocked `launch` then cleans up; the gateway is removed here too,
+/// because that launcher may no longer be alive.
 pub fn stop(name: &str) -> Result<()> {
     check_name(name)?;
     ensure!(exists(&app_name(name)), "'{name}' is not running");
-    run(podman().args(["rm", "--force", "--time=3", &app_name(name)]).stdout(std::process::Stdio::null()))
+    run(podman().args(["rm", "--force", "--time=3", &app_name(name)]).stdout(std::process::Stdio::null()))?;
+    remove(&[&gateway_name(name)]);
+    Ok(())
 }
 
 /// Names of bays that are running right now.
