@@ -7,7 +7,8 @@ description = "Launch browsers inside isolated, disposable sandboxes"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-ctrlc = "3"
+# termination: SIGTERM and SIGHUP end a session the way Ctrl-C does, instead of killing the launcher and leaving its containers.
+ctrlc = { version = "3", features = ["termination"] }
 # Software renderer only: on a laptop with two GPUs the wgpu renderer took over 4 s to open the window.
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "smol", "wayland", "x11", "crisp"] }
 serde = { version = "1", features = ["derive"] }

@@ -85,13 +85,30 @@ fn lock_path(name: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(dir).join(format!("airlock-{name}.lock")))
 }
 
+/// The session this process has up, so that a signal can end it.
+static CURRENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What Ctrl-C, SIGTERM and SIGHUP do. With a session up, stop it; the blocked `launch` then cleans up
+/// as it does after `airlock stop`. Before that there is nothing to clean up, so just leave.
+/// A kill that cannot be caught still leaves containers behind: `airlock ls` shows them.
+pub fn interrupt() {
+    match CURRENT.lock().ok().and_then(|current| current.clone()) {
+        // shortcut: a signal in the instant before the gateway container exists finds nothing to stop and is lost; set a flag for `launch` to read if that ever bites.
+        Some(name) => drop(stop(&name)),
+        None => std::process::exit(130),
+    }
+}
+
 /// Take the lock that every launcher of `name` holds from its first check to its last cleanup, or
 /// fail if the bay is starting or running. Deleting a bay takes it too: checking only for containers
 /// misses a launch that is still building its image, which would then start a bay that no longer exists.
 pub fn claim(name: &str) -> Result<std::fs::File> {
     let lock = OpenOptions::new().create(true).write(true).truncate(false).open(lock_path(name)?)?;
     // The kernel frees the lock if a launcher dies; `running` then still catches the session it left.
-    ensure!(lock.try_lock().is_ok() && !running()?.iter().any(|n| n == name), "'{name}' is already running");
+    // Not for a throwaway name: it holds our own process id, so containers already carrying it were
+    // left by a launcher that is dead, and `launch` clears them.
+    let left_running = !name.starts_with("tmp-") && running()?.iter().any(|n| n == name);
+    ensure!(lock.try_lock().is_ok() && !left_running, "'{name}' is already running");
     Ok(lock)
 }
 
@@ -312,6 +329,7 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     // still exist, so they are judged by "running" above and cleared here.
     remove(&[&app_name(name), &gateway_name(name)]);
     let _cleanup = Cleanup(name.to_string());
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
     step(&format!("route {}", slug(&bay.route)), || start_gateway(name, bay))?;
 
     let mut cmd = match &disk {

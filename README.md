@@ -46,6 +46,9 @@ Temporary browsers keep everything in memory. Persistent ones keep only the brow
 `~/.local/share/airlock/homes/`; the system image stays read-only either way. Close the browser window to
 exit cleanly. Stopping a browser from Airlock is a hard power-off.
 
+`airlock ls` also lists running sessions that are not saved browsers: throwaway ones, and any left
+behind when Airlock itself was killed. `airlock stop NAME` ends one.
+
 ## Tests
 
 ```

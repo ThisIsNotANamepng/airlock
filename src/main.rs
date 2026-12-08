@@ -84,8 +84,8 @@ enum Command {
 
 fn main() -> Result<()> {
     let Some(command) = Cli::parse().command else { return gui::run() };
-    // Ctrl-C reaches podman directly; we only need to survive it so the session is cleaned up.
-    ctrlc::set_handler(|| {})?;
+    // Ctrl-C, SIGTERM and SIGHUP must not kill us while a session is up, or its containers would be left running.
+    ctrlc::set_handler(session::interrupt)?;
     match command {
         Command::Run { bay, url } => {
             let bay = bay.into_bay(false)?;
@@ -109,7 +109,12 @@ fn main() -> Result<()> {
         Command::Stop { name } => session::stop(&name),
         Command::Ls => {
             let running = session::running()?;
-            for (name, b) in bay::load()? {
+            let bays = bay::load()?;
+            // Throwaway sessions, and any session whose launcher was killed before it could clean up.
+            for name in running.iter().filter(|name| !bays.contains_key(*name)) {
+                println!("{name:<20} {:<59} RUNNING", format!("not saved; end it with: airlock stop {name}"));
+            }
+            for (name, b) in bays {
                 println!(
                     "{name:<20} {:<20} {:<10} {:<7} {:<7} {:<11} {}",
                     bay::slug(&b.browser),
