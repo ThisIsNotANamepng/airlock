@@ -117,21 +117,23 @@ const VPN_NET: &str = "10.143.0";
 /// The IPv4 address of the host's VPN interface, after checking traffic really leaves through it.
 fn vpn_address(iface: &str) -> Result<String> {
     let out = capture(Command::new("ip").args(["-4", "-o", "addr", "show", "dev", iface])).unwrap_or_default();
-    let address = out
-        .split_whitespace()
-        .skip_while(|w| *w != "inet")
-        .nth(1)
-        .and_then(|cidr| cidr.split('/').next())
-        .filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
-        .with_context(|| format!("VPN interface '{iface}' is not up: connect your VPN first"))?;
+    let address = inet_address(&out).with_context(|| format!("VPN interface '{iface}' is not up: connect your VPN first"))?;
     // Binding the address stops traffic when the VPN is down; this catches a VPN that is up but
     // not carrying internet traffic (split tunnelling), where the binding alone would not help.
     let route = capture(Command::new("ip").args(["-4", "route", "get", "1.1.1.1", "from", address]))?;
-    ensure!(
-        route.split_whitespace().skip_while(|w| *w != "dev").nth(1) == Some(iface),
-        "the VPN on '{iface}' is connected but internet traffic is not routed through it"
-    );
+    ensure!(route_device(&route) == Some(iface), "the VPN on '{iface}' is connected but internet traffic is not routed through it");
     Ok(address.to_string())
+}
+
+/// The first IPv4 address in the output of `ip -4 -o addr show dev IFACE`.
+fn inet_address(out: &str) -> Option<&str> {
+    let cidr = out.split_whitespace().skip_while(|w| *w != "inet").nth(1)?;
+    cidr.split('/').next().filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+/// The interface that `ip route get` says the traffic leaves through.
+fn route_device(out: &str) -> Option<&str> {
+    out.split_whitespace().skip_while(|w| *w != "dev").nth(1)
 }
 
 /// Poll `check` until it returns true, or fail with `what` after `seconds`.
@@ -311,5 +313,25 @@ mod tests {
         }
         assert_eq!(session_name("grafana"), None);
         assert_eq!(session_name("airlock-banking"), None);
+    }
+
+    // These two decide whether a vpn session may start, so they are checked against real `ip` output.
+    #[test]
+    fn vpn_address_from_ip_output() {
+        let up = "7: proton0    inet 10.2.0.2/32 scope global noprefixroute proton0\\       valid_lft forever preferred_lft forever";
+        assert_eq!(inet_address(up), Some("10.2.0.2"));
+        let wifi = "2: wlp0s20f3    inet 192.168.1.50/24 brd 192.168.1.255 scope global dynamic noprefixroute wlp0s20f3\\       valid_lft 39532sec preferred_lft 39532sec";
+        assert_eq!(inet_address(wifi), Some("192.168.1.50"));
+        assert_eq!(inet_address(""), None); // interface missing, or up without an IPv4 address
+        assert_eq!(inet_address("7: proton0    inet"), None);
+        assert_eq!(inet_address("7: proton0    inet6 fe80::1/64 scope link"), None);
+    }
+
+    #[test]
+    fn vpn_route_from_ip_output() {
+        assert_eq!(route_device("1.1.1.1 from 10.2.0.2 dev proton0 uid 1000 \n    cache "), Some("proton0"));
+        // Split tunnelling: the VPN is up, but the internet still leaves through the normal connection.
+        assert_eq!(route_device("1.1.1.1 from 10.2.0.2 via 192.168.1.1 dev wlp0s20f3 uid 1000 \n    cache "), Some("wlp0s20f3"));
+        assert_eq!(route_device(""), None);
     }
 }
