@@ -35,8 +35,11 @@ fn fingerprint(dirs: &[&str]) -> String {
             (path, text).hash(&mut hasher);
         }
     }
-    format!("{:016x}", hasher.finish())[..10].to_string()
+    format!("{:016x}", hasher.finish())[..FINGERPRINT].to_string()
 }
+
+/// Length of the fingerprint that ends every image tag.
+const FINGERPRINT: usize = 10;
 
 pub fn gateway_tag() -> String {
     format!("airlock-gateway:{}", fingerprint(&["gateway"]))
@@ -98,7 +101,37 @@ fn build(dir: &str, tag: &str, alias: Option<&str>, version: Option<&str>, fresh
         cmd.arg("--no-cache");
     }
     cmd.arg(contexts()?.join(dir));
-    run(&mut cmd).with_context(|| format!("building image {tag}"))
+    // Only a fresh build cleans up: it is the "update" action, and a plain launch should not delete anything.
+    let old = if fresh { replaced(tag) } else { Vec::new() };
+    run(&mut cmd).with_context(|| format!("building image {tag}"))?;
+    for image in old {
+        // By name this only takes a tag away. By id, remove it only once no tag is left on it,
+        // so an image that was also tagged by hand survives. Images still in use refuse and stay.
+        let named = image.contains(':');
+        if named || capture(podman().args(["image", "inspect", "--format", "{{len .RepoTags}}", &image])).is_ok_and(|n| n == "0") {
+            let _ = podman().args(["rmi", &image]).output();
+        }
+    }
+    Ok(())
+}
+
+/// What a fresh build of `tag` makes useless, so that updates do not pile up gigabytes:
+/// the image holding the tag now (by id), and the same image built from other build files,
+/// which carries the same tag with another fingerprint (by name).
+fn replaced(tag: &str) -> Vec<String> {
+    let Some((repo, current)) = tag.split_once(':') else { return Vec::new() };
+    let slot = &current[..current.len() - FINGERPRINT]; // "latest-" for a browser, "" for the others
+    let listing = capture(podman().args(["images", "--no-trunc", "--format", "{{.Id}} {{.Tag}}", repo])).unwrap_or_default();
+    listing.lines().filter_map(|line| replaced_by(repo, current, slot, line)).collect()
+}
+
+fn replaced_by(repo: &str, current: &str, slot: &str, line: &str) -> Option<String> {
+    let (id, other) = line.split_once(' ')?;
+    if other == current {
+        return Some(id.to_string());
+    }
+    let print = other.strip_prefix(slot)?;
+    (print.len() == FINGERPRINT && print.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("{repo}:{other}"))
 }
 
 pub fn browser_tag(bay: &Bay) -> String {
@@ -220,4 +253,22 @@ pub fn remove_home(name: &str) -> Result<()> {
         bail!("could not delete {}; remove it by hand", dir.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_fresh_build_replaces() {
+        let browser = |line| replaced_by("airlock-firefox", "latest-9c41a46702", "latest-", line);
+        assert_eq!(browser("abc123 latest-9c41a46702"), Some("abc123".into())); // the image being rebuilt
+        assert_eq!(browser("def456 latest-0123456789"), Some("airlock-firefox:latest-0123456789".into())); // older build files
+        assert_eq!(browser("def456 128.0-0123456789"), None); // another version
+        assert_eq!(browser("def456 latest-esr-0123456789"), None); // another version that starts the same
+        assert_eq!(browser("def456 latest"), None); // not one of our tags
+        let gateway = |line| replaced_by("airlock-gateway", "0f203fad96", "", line);
+        assert_eq!(gateway("def456 c5d40b2444"), Some("airlock-gateway:c5d40b2444".into()));
+        assert_eq!(gateway("abc123 latest"), None); // the stable alias stays
+    }
 }
