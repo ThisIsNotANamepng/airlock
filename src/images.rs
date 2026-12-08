@@ -133,6 +133,11 @@ pub fn guest_disk(bay: &Bay, tag: &str) -> Result<PathBuf> {
     // '@' cannot appear in a browser name or version, so prefixes never collide.
     let prefix = format!("{}@{}@", slug(&bay.browser), bay.version);
     let disks = data_dir()?.join("disks");
+    fs::create_dir_all(&disks)?;
+    // One builder at a time: two first launches of the same browser would share the .tmp folder,
+    // and one would be handed the other's half-written disk. The second now waits and finds it built.
+    let lock = fs::File::create(disks.join(".lock"))?;
+    lock.lock()?;
     let dir = disks.join(format!("{prefix}{id}"));
     if dir.join("rootfs.img").exists() {
         return Ok(dir);
