@@ -1,6 +1,7 @@
 #!/bin/sh
 # Applies the fail-closed firewall for one session, then idles (or runs tor).
 # ROUTE = direct | vpn | tor
+# HOST4 = the host's own IPv4 addresses, comma separated (direct and vpn)
 # For vpn the launcher binds every outbound socket to the VPN address from outside; in here it only
 # needs the same local-network blocking as direct.
 set -eu
@@ -18,6 +19,8 @@ direct | vpn)
         echo '  oifname "lo" accept'
         [ -z "$dns4" ] || echo "  ip daddr { $dns4 } meta l4proto { tcp, udp } th dport 53 accept"
         echo "  ip daddr { $PRIVATE4 } drop"
+        # The host's own addresses, from the launcher: a public one is in no private range.
+        [ -z "${HOST4:-}" ] || echo "  ip daddr { $HOST4 } drop"
         # No IPv6 at all: local devices there have ordinary public-style addresses, so no list can block them.
         echo '  meta nfproto ipv6 drop'
         echo '  accept'

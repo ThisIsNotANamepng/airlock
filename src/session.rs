@@ -122,6 +122,13 @@ fn start_gateway(name: &str, bay: &Bay) -> Result<()> {
         // tor drops from root to its own user, which needs the three extra capabilities.
         Route::Tor => cmd.args(["--network=pasta:--no-map-gw,-4", "--cap-add=NET_ADMIN,SETUID,SETGID,CHOWN"]),
     };
+    if bay.route != Route::Tor {
+        // The host's own addresses are not all in a private range (a server's public address is not),
+        // so the firewall is told what they are. Tor needs no list: nothing leaves except through tor.
+        // shortcut: read once at launch, so an address the host gains later is not blocked; re-apply on a netlink event if that matters.
+        let out = capture(Command::new("ip").args(["-4", "-o", "addr", "show", "scope", "global"])).context("listing the host's addresses")?;
+        cmd.arg(format!("--env=HOST4={}", host_addresses(&out)));
+    }
     cmd.arg(images::gateway_tag());
     capture(&mut cmd).context("starting the gateway")?;
 
@@ -161,6 +168,11 @@ fn vpn_address(iface: &str) -> Result<String> {
 fn inet_address(out: &str) -> Option<&str> {
     let cidr = out.split_whitespace().skip_while(|w| *w != "inet").nth(1)?;
     cidr.split('/').next().filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+/// Every IPv4 address in the output of `ip -4 -o addr show`, as the body of an nftables set.
+fn host_addresses(out: &str) -> String {
+    out.lines().filter_map(inet_address).collect::<Vec<_>>().join(", ")
 }
 
 /// The interface that `ip route get` says the traffic leaves through.
@@ -383,6 +395,13 @@ mod tests {
         assert_eq!(inet_address(""), None); // interface missing, or up without an IPv4 address
         assert_eq!(inet_address("7: proton0    inet"), None);
         assert_eq!(inet_address("7: proton0    inet6 fe80::1/64 scope link"), None);
+    }
+
+    #[test]
+    fn host_addresses_from_ip_output() {
+        let out = "2: eth0    inet 203.0.113.7/24 brd 203.0.113.255 scope global eth0\\       valid_lft forever\n3: eth1    inet 198.51.100.9/32 scope global eth1\\       valid_lft forever\n4: bad    inet $(reboot)/8 scope global bad";
+        assert_eq!(host_addresses(out), "203.0.113.7, 198.51.100.9"); // only real addresses reach the firewall script
+        assert_eq!(host_addresses(""), "");
     }
 
     #[test]

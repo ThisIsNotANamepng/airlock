@@ -32,8 +32,8 @@ Every session is two rootless podman containers:
 
 | Route | What leaves the sandbox |
 |---|---|
-| `direct` | Your connection. Private, link-local and loopback ranges are dropped, so the LAN and the host are unreachable |
-| `vpn` | Only the VPN already connected on this computer. If it disconnects, the browser goes offline |
+| `direct` | Your connection. Private, link-local and loopback ranges and the host's own addresses are dropped, so the LAN and the host are unreachable |
+| `vpn` | Only the VPN already connected on this computer, with the same ranges and addresses dropped. If it disconnects, the browser goes offline |
 | `tor` | Only Tor (transparent proxy). All UDP except DNS is dropped |
 
 For the `vpn` route, connect your VPN first and give Airlock its network interface (ProtonVPN uses
@@ -59,5 +59,6 @@ tests/vm-screenshot.sh IMAGE OUT.png   # boot an image headless and screenshot t
 - No audio, file sharing or clipboard between host and a KVM guest.
 - KVM guests have no GPU, so video is slow. Fixed 4 GiB memory and 1600x1000 screen.
 - IPv4 only. IPv6 is turned off on every route, because local IPv6 devices cannot be told apart from the internet.
+- The host's addresses are read when a session starts. One it gains while a session runs is not blocked unless it is in a private range.
 - Routing a normal browser through Tor hides your address but not your fingerprint. Use Tor Browser for anonymity.
 - Not tested on SELinux hosts (Fedora).
