@@ -25,12 +25,14 @@ lan=$(ip -4 route show default | awk '{print $3; exit}')
 real_ip=$(curl -fsS --max-time 15 https://api.ipify.org)
 
 echo "direct"
-gateway direct "" NET_ADMIN; await ready 15
+gateway direct ",-4" NET_ADMIN; await ready 15
 has   "internet works"                 "$(fetch https://example.com)" "Example Domain"
 check "LAN gateway $lan is dropped"    "$(reach http://$lan)" 28
 check "host alias 169.254.1.2 dropped" "$(reach http://169.254.1.2)" 28
 check "private range dropped"          "$(reach http://192.168.255.254)" 28
 check "UDP is allowed on direct (control)" "$(udp)" sent
+check "no IPv6 way out"                "$(client 'ip -6 route show default | wc -l')" 0
+has   "firewall drops IPv6"            "$(podman exec "$gw" nft list ruleset)" "nfproto ipv6 drop"
 has   "client cannot edit the firewall" "$(podman run --rm --network "container:$gw" --cap-drop=all --entrypoint nft airlock-gateway flush ruleset 2>&1)" "not permitted"
 has   "firewall still loaded"          "$(podman exec "$gw" nft list ruleset)" "policy drop"
 

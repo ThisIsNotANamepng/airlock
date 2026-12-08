@@ -6,13 +6,11 @@
 set -eu
 
 PRIVATE4='0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3'
-PRIVATE6='::/127, fc00::/7, fe80::/10, ff00::/8'
 
 case "${ROUTE:?}" in
 direct | vpn)
     # DNS servers podman wrote for us; allowed on port 53 only, even if they sit in a private range.
     dns4=$(awk '$1=="nameserver" && $2 !~ /:/ {printf "%s%s", s, $2; s=", "}' /etc/resolv.conf)
-    dns6=$(awk '$1=="nameserver" && $2 ~ /:/ {printf "%s%s", s, $2; s=", "}' /etc/resolv.conf)
     {
         echo 'table inet airlock {'
         echo ' chain out {'
@@ -20,8 +18,8 @@ direct | vpn)
         echo '  oifname "lo" accept'
         [ -z "$dns4" ] || echo "  ip daddr { $dns4 } meta l4proto { tcp, udp } th dport 53 accept"
         echo "  ip daddr { $PRIVATE4 } drop"
-        [ -z "$dns6" ] || echo "  ip6 daddr { $dns6 } meta l4proto { tcp, udp } th dport 53 accept"
-        echo "  ip6 daddr { $PRIVATE6 } drop"
+        # No IPv6 at all: local devices there have ordinary public-style addresses, so no list can block them.
+        echo '  meta nfproto ipv6 drop'
         echo '  accept'
         echo ' }'
         echo '}'

@@ -74,7 +74,8 @@ fn start_gateway(name: &str, bay: &Bay) -> Result<()> {
     cmd.arg(format!("--env=ROUTE={}", slug(&bay.route)));
     // --no-map-gw: the namespace's gateway address must not lead to the host's loopback.
     match bay.route {
-        Route::Direct => cmd.args(["--network=pasta:--no-map-gw", "--cap-add=NET_ADMIN"]),
+        // -4: IPv4 only. The firewall cannot tell a local IPv6 device from the internet by its address.
+        Route::Direct => cmd.args(["--network=pasta:--no-map-gw,-4", "--cap-add=NET_ADMIN"]),
         Route::Vpn => {
             let address = vpn_address(bay.vpn_interface.as_deref().context("vpn route without an interface")?)?;
             // slirp4netns, not pasta: it refuses a connection when it cannot bind the VPN address,
