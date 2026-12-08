@@ -264,9 +264,12 @@ impl App {
             Message::Close => return on_window(window::close),
             _ => {}
         }
-        self.error = None;
+        if !matches!(message, Message::Tick) {
+            self.error = None; // the next thing the person does clears it, the timer does not
+        }
         if matches!(message, Message::Select(_) | Message::Launch | Message::Delete) {
             // Browsers started outside this window come and go without telling it.
+            // shortcut: one `podman ps` inside the click, about 0.1 s; move it to a task if clicks feel slow.
             self.external = session::running().unwrap_or_default();
         }
         let result: anyhow::Result<()> = match message {
@@ -719,6 +722,15 @@ mod tests {
             assert!(app.delete().is_err());
             assert!(data.join("homes/keep").exists(), "the profile was erased although the bay could not be deleted");
         });
+    }
+
+    #[test]
+    fn the_timer_does_not_wipe_an_error() {
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = app(&[], None);
+        app.error = Some("read me".to_string());
+        let _ = app.update(Message::Tick); // fires every 150 ms while a browser runs
+        assert_eq!(app.error.as_deref(), Some("read me"));
     }
 
     #[test]
