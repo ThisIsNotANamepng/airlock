@@ -162,15 +162,36 @@ pub fn load() -> Result<BTreeMap<String, Bay>> {
     Ok(file.bays)
 }
 
+/// Writes the whole file. Outside tests, call it through `update`, which holds the lock.
 pub fn save(bays: &BTreeMap<String, Bay>) -> Result<()> {
+    use std::io::Write;
     let path = data_dir()?.join("bays.toml");
     let text = toml::to_string_pretty(&File { bays: bays.clone() })?;
-    // Write then rename so a crash cannot leave a half-written file.
+    // Write, flush to disk, then rename, so a crash cannot leave a half-written file.
     let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, text)?;
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
     fs::rename(&tmp, &path)?;
     Ok(())
 }
+
+/// Change the saved bays: read the file, apply `change`, write it back, all under one lock.
+/// Without the lock two programs saving at once each write the list they read, and one change is lost.
+/// Nothing is written when `change` fails.
+pub fn update<T>(change: impl FnOnce(&mut BTreeMap<String, Bay>) -> Result<T>) -> Result<T> {
+    let lock = fs::File::create(data_dir()?.join("bays.lock"))?;
+    lock.lock()?;
+    let mut bays = load()?;
+    let out = change(&mut bays)?;
+    save(&bays)?;
+    Ok(out)
+}
+
+/// Tests that touch the data directory or run podman take this, because the data directory
+/// is chosen by an environment variable that the whole test process shares.
+#[cfg(test)]
+pub static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -230,6 +251,27 @@ mod tests {
         assert!(pinned(Browser::Chrome).unverified().is_some());
         assert!(bay(Browser::Chrome, Route::Direct).unverified().is_none()); // "latest" comes from the signed apt repo
         assert!(pinned(Browser::Firefox).unverified().is_none());
+    }
+
+    #[test]
+    fn simultaneous_saves_all_land() {
+        let dir = std::env::temp_dir().join(format!("airlock-update-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                s.spawn(move || update(|bays| Ok(drop(bays.insert(format!("b{i}"), bay(Browser::Firefox, Route::Direct))))).unwrap());
+            }
+        });
+        let saved = load().unwrap().len();
+        match old {
+            Some(old) => std::env::set_var("XDG_DATA_HOME", old),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(saved, 16);
     }
 
     #[test]

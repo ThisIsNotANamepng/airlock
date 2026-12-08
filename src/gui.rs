@@ -179,30 +179,32 @@ impl App {
 
     /// Validate the form and write it to disk. Returns the bay's name.
     fn save(&mut self) -> anyhow::Result<String> {
-        // Start from the file, not from what this window read earlier: the command line may have changed it.
-        let mut bays = bay::load()?;
-        let name = match &self.selected {
-            Some(name) => {
-                // A KVM profile is a disk image and a podman profile is a folder, so after either change
-                // the next launch would start empty while the old profile stayed on disk.
-                let hides_profile = bays.get(name).is_some_and(|saved| saved.persistent && (saved.containment != self.draft.containment || !self.draft.persistent));
-                anyhow::ensure!(
-                    !(hides_profile && crate::images::has_home(name)),
-                    "'{name}' has a saved profile, and changing its containment or making it temporary would leave that profile behind. Delete this browser and create a new one instead"
-                );
-                name.clone()
-            }
-            None => {
-                bay::check_new_name(&self.name, &bays)?;
-                self.name.clone()
-            }
-        };
         if self.draft.route != Route::Vpn {
             self.draft.vpn_interface = None;
         }
         self.draft.check()?;
-        bays.insert(name.clone(), self.draft.clone());
-        bay::save(&bays)?;
+        let draft = &self.draft;
+        // Start from the file, not from what this window read earlier: the command line may have changed it.
+        let (name, bays) = bay::update(|bays| {
+            let name = match &self.selected {
+                Some(name) => {
+                    // A KVM profile is a disk image and a podman profile is a folder, so after either change
+                    // the next launch would start empty while the old profile stayed on disk.
+                    let hides_profile = bays.get(name).is_some_and(|saved| saved.persistent && (saved.containment != draft.containment || !draft.persistent));
+                    anyhow::ensure!(
+                        !(hides_profile && crate::images::has_home(name)),
+                        "'{name}' has a saved profile, and changing its containment or making it temporary would leave that profile behind. Delete this browser and create a new one instead"
+                    );
+                    name.clone()
+                }
+                None => {
+                    bay::check_new_name(&self.name, bays)?;
+                    self.name.clone()
+                }
+            };
+            bays.insert(name.clone(), draft.clone());
+            Ok((name, bays.clone()))
+        })?;
         self.bays = bays;
         self.selected = Some(name.clone());
         Ok(name)
@@ -356,12 +358,12 @@ impl App {
     fn delete(&mut self) -> anyhow::Result<()> {
         let Some(name) = self.selected.clone() else { return Ok(()) };
         anyhow::ensure!(!self.is_running(&name), "'{name}' is running; stop it first");
-        // Read the list first: if that fails, nothing has been erased yet.
-        let mut bays = bay::load()?;
-        crate::images::remove_home(&name)?;
-        bays.remove(&name);
-        bay::save(&bays)?;
-        self.bays = bays;
+        // The list is read first: if that fails, nothing has been erased yet.
+        self.bays = bay::update(|bays| {
+            crate::images::remove_home(&name)?;
+            bays.remove(&name);
+            Ok(bays.clone())
+        })?;
         self.sessions.remove(&name);
         let first = self.bays.keys().next().cloned();
         self.select(first);
@@ -608,11 +610,7 @@ pub fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// Tests that touch the data directory or run podman take this, because the data directory
-    /// is chosen by an environment variable that the whole test process shares.
-    static ENV: Mutex<()> = Mutex::new(());
+    use crate::bay::ENV;
 
     fn app(bays: &[&str], selected: Option<&str>) -> App {
         App {

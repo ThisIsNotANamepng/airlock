@@ -92,10 +92,12 @@ fn main() -> Result<()> {
             session::launch(&format!("tmp-{}", std::process::id()), &bay, url.as_deref())
         }
         Command::New { name, bay, persistent } => {
-            let mut bays = bay::load()?;
-            bay::check_new_name(&name, &bays)?;
-            bays.insert(name.clone(), bay.into_bay(persistent)?);
-            bay::save(&bays)?;
+            let bay = bay.into_bay(persistent)?;
+            bay::update(|bays| {
+                bay::check_new_name(&name, bays)?;
+                bays.insert(name.clone(), bay);
+                Ok(())
+            })?;
             println!("saved browser '{name}'");
             Ok(())
         }
@@ -121,14 +123,15 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Rm { name } => {
-            let mut bays = bay::load()?;
-            ensure!(bays.contains_key(&name), "no browser named '{name}'");
-            if session::running()?.contains(&name) {
-                bail!("'{name}' is running; stop it first");
-            }
-            images::remove_home(&name)?;
-            bays.remove(&name);
-            bay::save(&bays)?;
+            bay::update(|bays| {
+                ensure!(bays.contains_key(&name), "no browser named '{name}'");
+                if session::running()?.contains(&name) {
+                    bail!("'{name}' is running; stop it first");
+                }
+                images::remove_home(&name)?;
+                bays.remove(&name);
+                Ok(())
+            })?;
             println!("deleted browser '{name}' and its profile data");
             Ok(())
         }
