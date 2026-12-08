@@ -3,7 +3,7 @@ mod gui;
 mod images;
 mod session;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use bay::{Bay, Browser, Containment, Route};
 use clap::{Args, Parser, Subcommand};
 
@@ -123,11 +123,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Rm { name } => {
+            bay::check_name(&name)?;
+            // Held until the bay is gone, so no launch can start in between.
+            let _idle = session::claim(&name).map_err(|e| anyhow::anyhow!("{e:#}; stop it first"))?;
             bay::update(|bays| {
                 ensure!(bays.contains_key(&name), "no browser named '{name}'");
-                if session::running()?.contains(&name) {
-                    bail!("'{name}' is running; stop it first");
-                }
                 images::remove_home(&name)?;
                 bays.remove(&name);
                 Ok(())

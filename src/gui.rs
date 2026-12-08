@@ -358,6 +358,8 @@ impl App {
     fn delete(&mut self) -> anyhow::Result<()> {
         let Some(name) = self.selected.clone() else { return Ok(()) };
         anyhow::ensure!(!self.is_running(&name), "'{name}' is running; stop it first");
+        // Held until the bay is gone, so a launch from a terminal cannot start in between.
+        let _idle = session::claim(&name).map_err(|e| anyhow::anyhow!("{e:#}; stop it first"))?;
         // The list is read first: if that fails, nothing has been erased yet.
         self.bays = bay::update(|bays| {
             crate::images::remove_home(&name)?;

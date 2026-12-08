@@ -85,6 +85,16 @@ fn lock_path(name: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(dir).join(format!("airlock-{name}.lock")))
 }
 
+/// Take the lock that every launcher of `name` holds from its first check to its last cleanup, or
+/// fail if the bay is starting or running. Deleting a bay takes it too: checking only for containers
+/// misses a launch that is still building its image, which would then start a bay that no longer exists.
+pub fn claim(name: &str) -> Result<std::fs::File> {
+    let lock = OpenOptions::new().create(true).write(true).truncate(false).open(lock_path(name)?)?;
+    // The kernel frees the lock if a launcher dies; `running` then still catches the session it left.
+    ensure!(lock.try_lock().is_ok() && !running()?.iter().any(|n| n == name), "'{name}' is already running");
+    Ok(lock)
+}
+
 /// Throwaway sessions get a new name every time, so their lock file would never be used again.
 struct Forget<'a>(&'a str);
 impl Drop for Forget<'_> {
@@ -276,10 +286,10 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         if bay.containment == Containment::Kvm {
             has_kvm()?;
         }
-        // One launcher per name. The lock is held until this function returns, and the kernel frees
-        // it if we die; `running` then still catches a session whose launcher is gone.
-        let lock = OpenOptions::new().create(true).write(true).truncate(false).open(lock_path(name)?)?;
-        ensure!(lock.try_lock().is_ok() && !running()?.iter().any(|n| n == name), "'{name}' is already running");
+        // One launcher per name. The lock is held until this function returns.
+        let lock = claim(name)?;
+        // The caller read this bay before we held the lock, and it may have been deleted since.
+        ensure!(name.starts_with("tmp-") || crate::bay::load()?.contains_key(name), "'{name}' has been deleted");
         Ok(lock)
     })?;
     let _forget = Forget(name);
