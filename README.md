@@ -61,5 +61,6 @@ tests/vm-screenshot.sh IMAGE OUT.png   # boot an image headless and screenshot t
 - IPv4 only. IPv6 is turned off on every route, because local IPv6 devices cannot be told apart from the internet.
 - The host's addresses are read when a session starts. One it gains while a session runs is not blocked unless it is in a private range.
 - Nothing stored in a persistent profile can be executed. Browser parts that install themselves into the profile, such as DRM video, may not work there.
+- Browser downloads are checked against the maker's signing key, pinned in Airlock. Two cannot be, because nothing is published to check them against: Ungoogled Chromium, and Chrome at a pinned version. For those HTTPS is the only protection, and Airlock says so when it builds or launches one.
 - Routing a normal browser through Tor hides your address but not your fingerprint. Use Tor Browser for anonymity.
 - Not tested on SELinux hosts (Fedora).

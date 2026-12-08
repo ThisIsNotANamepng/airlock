@@ -284,6 +284,9 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     })?;
     let _forget = Forget(name);
     let tag = step("images", || images::ensure(bay, false))?;
+    if let Some(why) = bay.unverified() {
+        say(format_args!("warning: {why}"));
+    }
     // An image is built once and then reused, so nothing else would say that the browser in it has aged.
     if let Some(days) = images::age_days(&tag).ok().filter(|days| *days > STALE_DAYS) {
         let version = if bay.version == "latest" { String::new() } else { format!(" --version {}", bay.version) };

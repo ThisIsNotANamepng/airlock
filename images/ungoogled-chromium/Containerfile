@@ -3,6 +3,7 @@ ARG VERSION=latest
 USER root
 # Portable Linux build from the ungoogled-software GitHub org. VERSION is a release tag (e.g. 158.0.8127.88-1).
 # Upstream publishes no signature or checksum file, so HTTPS from github.com is the only verification.
+# Airlock warns about that when it builds or launches one.
 RUN repo=https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases \
  && if [ "$VERSION" = latest ]; then VERSION=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/latest")"); fi \
  && curl -fsSL "$repo/download/$VERSION/ungoogled-chromium-$VERSION-x86_64_linux.tar.xz" -o /tmp/uc.tar \

@@ -17,8 +17,11 @@ const FILES: &[(&str, &str)] = embed![
     "vmm/Containerfile",
     "firefox/Containerfile",
     "librewolf/Containerfile",
+    "librewolf/keyring.asc",
     "brave/Containerfile",
+    "brave/keyring.asc",
     "chrome/Containerfile",
+    "chrome/keyring.asc",
     "chromium/Containerfile",
     "ungoogled-chromium/Containerfile",
     "tor/Containerfile",
@@ -77,7 +80,7 @@ fn contexts() -> Result<PathBuf> {
         let file = root.join(path);
         fs::create_dir_all(file.parent().expect("embedded paths have a directory"))?;
         fs::write(&file, text)?;
-        if !path.ends_with("Containerfile") {
+        if !path.ends_with("Containerfile") && !path.ends_with(".asc") {
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
         }
     }

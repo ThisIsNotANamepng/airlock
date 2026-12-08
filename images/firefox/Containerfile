@@ -1,11 +1,21 @@
 FROM airlock-base
 ARG VERSION=latest
 USER root
-# Official Mozilla build. "latest" follows the release channel; any released version number pins it.
-RUN if [ "$VERSION" = latest ]; then url='https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US'; \
-    else url="https://archive.mozilla.org/pub/firefox/releases/$VERSION/linux-x86_64/en-US/firefox-$VERSION.tar.xz"; fi \
- && curl -fsSL "$url" -o /tmp/firefox.tar \
- && mkdir /opt/firefox && tar -xf /tmp/firefox.tar -C /opt/firefox --strip-components=1 && rm /tmp/firefox.tar \
+# Official Mozilla build, checked against the Mozilla Software Releases signing key, pinned by fingerprint.
+# The key file comes from the same server as the browser, which is fine: only a key with that fingerprint passes.
+# "latest" follows the release channel; any released version number pins it.
+RUN if [ "$VERSION" = latest ]; then \
+      VERSION=$(curl -fsSL https://product-details.mozilla.org/1.0/firefox_versions.json \
+                | sed -n 's/.*"LATEST_FIREFOX_VERSION": *"\([^"]*\)".*/\1/p'); fi \
+ && url="https://archive.mozilla.org/pub/firefox/releases/$VERSION" \
+ && curl -fsSL "$url/linux-x86_64/en-US/firefox-$VERSION.tar.xz" -o /tmp/firefox.tar.xz \
+ && curl -fsSL "$url/linux-x86_64/en-US/firefox-$VERSION.tar.xz.asc" -o /tmp/firefox.tar.xz.asc \
+ && curl -fsSL "$url/KEY" -o /tmp/firefox.key \
+ && export GNUPGHOME=/tmp/gnupg && mkdir -m 700 $GNUPGHOME && gpg --import /tmp/firefox.key \
+ && gpg --status-fd 1 --verify /tmp/firefox.tar.xz.asc /tmp/firefox.tar.xz \
+    | grep -q '^\[GNUPG:\] VALIDSIG .* 14F26682D0916CDD81E37B6D61B7B526D98F0353$' \
+ && mkdir /opt/firefox && tar -xf /tmp/firefox.tar.xz -C /opt/firefox --strip-components=1 --no-same-owner \
+ && gpgconf --kill all && rm -rf /tmp/firefox.tar.xz /tmp/firefox.tar.xz.asc /tmp/firefox.key $GNUPGHOME \
  && printf '#!/bin/sh\nexec /opt/firefox/firefox --no-remote "$@"\n' > /usr/local/bin/airlock-browser \
  && chmod +x /usr/local/bin/airlock-browser
 USER 1000:1000

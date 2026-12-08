@@ -89,6 +89,16 @@ pub fn check_new_name(name: &str, bays: &BTreeMap<String, Bay>) -> Result<()> {
 }
 
 impl Bay {
+    /// Why this browser's download cannot be checked, if it cannot. The others are verified against
+    /// a signing key that the download server cannot swap.
+    pub fn unverified(&self) -> Option<&'static str> {
+        match (self.browser, self.version.as_str()) {
+            (Browser::UngoogledChromium, _) => Some("Ungoogled Chromium publishes no signatures, so only HTTPS protected this download"),
+            (Browser::Chrome, v) if v != "latest" => Some("Google publishes no signatures for old Chrome versions, so only HTTPS protected this download"),
+            _ => None,
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         // The version becomes an image tag and a build argument.
         ensure!(
@@ -211,6 +221,15 @@ mod tests {
             b.version = bad.into();
             assert!(b.check().is_err(), "{bad:?} accepted");
         }
+    }
+
+    #[test]
+    fn unsigned_downloads_are_named() {
+        let pinned = |browser| Bay { version: "140.0.1".into(), ..bay(browser, Route::Direct) };
+        assert!(bay(Browser::UngoogledChromium, Route::Direct).unverified().is_some());
+        assert!(pinned(Browser::Chrome).unverified().is_some());
+        assert!(bay(Browser::Chrome, Route::Direct).unverified().is_none()); // "latest" comes from the signed apt repo
+        assert!(pinned(Browser::Firefox).unverified().is_none());
     }
 
     #[test]

@@ -136,6 +136,9 @@ fn main() -> Result<()> {
             let bay = Bay { browser, version, containment: Containment::Kvm, route: Route::Direct, vpn_interface: None, persistent: false, gpu: false };
             bay.check()?;
             println!("built {}", images::ensure(&bay, fresh)?);
+            if let Some(why) = bay.unverified() {
+                println!("warning: {why}");
+            }
             Ok(())
         }
     }
