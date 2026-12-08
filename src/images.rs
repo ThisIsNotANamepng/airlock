@@ -1,7 +1,7 @@
 //! Container images and VM disks. Everything is built locally with podman from the
 //! Containerfiles embedded in this binary, so the only host dependency is podman itself.
 
-use crate::bay::{data_dir, slug, Bay};
+use crate::bay::{data_dir, slug, Bay, Containment};
 use anyhow::{bail, ensure, Context, Result};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
@@ -143,7 +143,10 @@ pub fn browser_tag(bay: &Bay) -> String {
 /// from scratch, which is how browser and system updates are picked up.
 pub fn ensure(bay: &Bay, fresh: bool) -> Result<String> {
     build("gateway", &gateway_tag(), Some("airlock-gateway"), None, fresh)?;
-    build("vmm", &vmm_tag(), Some("airlock-vmm"), None, fresh)?;
+    // QEMU and the disk tools: only a VM needs them. `airlock build` asks as a kvm bay, so it builds everything.
+    if bay.containment == Containment::Kvm {
+        build("vmm", &vmm_tag(), Some("airlock-vmm"), None, fresh)?;
+    }
     // Browser Containerfiles say "FROM airlock-base", so the base needs its plain name too.
     build("base", &format!("airlock-base:{}", fingerprint(&["base"])), Some("airlock-base"), None, fresh)?;
     let tag = browser_tag(bay);
