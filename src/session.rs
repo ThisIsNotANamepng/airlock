@@ -55,8 +55,12 @@ fn exists(container: &str) -> bool {
     podman().args(["container", "exists", container]).status().is_ok_and(|s| s.success())
 }
 
+/// One at a time, in the order given: podman refuses to remove a gateway while its app exists,
+/// and a single `rm` naming both works on them at the same moment and leaves the gateway behind.
 fn remove(containers: &[&str]) {
-    let _ = podman().args(["rm", "--force", "--time=0", "--ignore"]).args(containers).output();
+    for container in containers {
+        let _ = podman().args(["rm", "--force", "--time=0", "--ignore", container]).output();
+    }
 }
 
 /// Removes the session's containers when dropped, so every exit path cleans up.
