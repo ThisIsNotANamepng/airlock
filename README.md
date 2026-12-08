@@ -60,5 +60,6 @@ tests/vm-screenshot.sh IMAGE OUT.png   # boot an image headless and screenshot t
 - KVM guests have no GPU, so video is slow. Fixed 4 GiB memory and 1600x1000 screen.
 - IPv4 only. IPv6 is turned off on every route, because local IPv6 devices cannot be told apart from the internet.
 - The host's addresses are read when a session starts. One it gains while a session runs is not blocked unless it is in a private range.
+- Nothing stored in a persistent profile can be executed. Browser parts that install themselves into the profile, such as DRM video, may not work there.
 - Routing a normal browser through Tor hides your address but not your fingerprint. Use Tor Browser for anonymity.
 - Not tested on SELinux hosts (Fedora).

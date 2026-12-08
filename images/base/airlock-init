@@ -1,6 +1,7 @@
 #!/bin/sh
 # PID 1 inside the KVM guest. Root is read-only; everything writable is tmpfs,
-# except /home/user when a persistent profile disk is attached as /dev/vdb.
+# except /home/user when a persistent profile disk is attached as /dev/vdb. That disk is noexec:
+# it is the only storage that outlives a session, so nothing on it may be run.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -t tmpfs -o mode=1777 tmpfs /var/tmp
@@ -13,7 +14,7 @@ udevadm trigger --action=add
 udevadm settle --timeout=10
 
 if [ -b /dev/vdb ]; then
-    mount -o nosuid,nodev /dev/vdb /home/user || { echo "airlock: cannot mount profile disk"; echo o > /proc/sysrq-trigger; sleep 5; }
+    mount -o nosuid,nodev,noexec /dev/vdb /home/user || { echo "airlock: cannot mount profile disk"; echo o > /proc/sysrq-trigger; sleep 5; }
 else
     mount -t tmpfs -o nosuid,nodev,uid=1000,gid=1000,mode=700 tmpfs /home/user
 fi

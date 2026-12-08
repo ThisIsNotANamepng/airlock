@@ -216,7 +216,8 @@ fn podman_app(name: &str, bay: &Bay, tag: &str, url: Option<&str>) -> Result<Com
     // uid 1000 with no-new-privileges, so it never actually holds the capability outside its own sandbox.
     cmd.arg("--cap-add=SYS_CHROOT");
     if bay.persistent {
-        cmd.arg(format!("--volume={}:/home/user", images::home_dir(name)?.display()));
+        // The only storage that outlives a session, so nothing in it may be run.
+        cmd.arg(format!("--volume={}:/home/user:nosuid,nodev,noexec", images::home_dir(name)?.display()));
     } else {
         cmd.arg("--tmpfs=/home/user:U,mode=700");
     }
