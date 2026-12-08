@@ -180,7 +180,16 @@ impl App {
         // Start from the file, not from what this window read earlier: the command line may have changed it.
         let mut bays = bay::load()?;
         let name = match &self.selected {
-            Some(name) => name.clone(),
+            Some(name) => {
+                // A KVM profile is a disk image and a podman profile is a folder, so after either change
+                // the next launch would start empty while the old profile stayed on disk.
+                let hides_profile = bays.get(name).is_some_and(|saved| saved.persistent && (saved.containment != self.draft.containment || !self.draft.persistent));
+                anyhow::ensure!(
+                    !(hides_profile && crate::images::has_home(name)),
+                    "'{name}' has a saved profile, and changing its containment or making it temporary would leave that profile behind. Delete this browser and create a new one instead"
+                );
+                name.clone()
+            }
             None => {
                 bay::check_name(&self.name)?;
                 anyhow::ensure!(!self.name.starts_with("tmp-"), "names starting with 'tmp-' are reserved");
@@ -648,6 +657,29 @@ mod tests {
             app.select(None);
             app.name = "later".to_string(); // a name this window has not seen, but the file has
             assert!(app.save().is_err(), "overwrote a bay saved by another process");
+        });
+    }
+
+    #[test]
+    fn a_saved_profile_cannot_be_hidden_by_an_edit() {
+        with_data_dir(|data| {
+            let saved = Bay { persistent: true, ..blank() }; // KVM, persistent
+            bay::save(&[("keep".to_string(), saved.clone())].into()).unwrap();
+            std::fs::create_dir_all(data.join("homes")).unwrap();
+            std::fs::write(data.join("homes/keep.img"), "logins").unwrap();
+            let mut app = app(&[], None);
+            app.select(Some("keep".to_string()));
+
+            app.draft = Bay { containment: Containment::Podman, ..saved.clone() };
+            assert!(app.save().is_err(), "switched to podman, where the KVM profile disk is not used");
+            app.draft = Bay { persistent: false, ..saved.clone() };
+            assert!(app.save().is_err(), "became temporary while the profile stays on disk");
+            app.draft = Bay { route: Route::Tor, ..saved.clone() };
+            assert!(app.save().is_ok(), "other settings can still change");
+
+            std::fs::remove_file(data.join("homes/keep.img")).unwrap();
+            app.draft = Bay { containment: Containment::Podman, ..saved };
+            assert!(app.save().is_ok(), "nothing saved yet, so nothing to hide");
         });
     }
 

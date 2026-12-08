@@ -241,6 +241,11 @@ pub fn home_dir(name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Whether a bay has a saved profile, in either form.
+pub fn has_home(name: &str) -> bool {
+    data_dir().is_ok_and(|data| data.join("homes").join(format!("{name}.img")).exists() || data.join("homes").join(name).exists())
+}
+
 /// Delete a bay's saved profile, in whichever form it exists.
 pub fn remove_home(name: &str) -> Result<()> {
     crate::bay::check_name(name)?;
