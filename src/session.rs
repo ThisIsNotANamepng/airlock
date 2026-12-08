@@ -7,7 +7,7 @@ use crate::bay::{check_name, check_url, slug, Bay, Containment, Route};
 use crate::images::{self, capture, podman, run};
 use anyhow::{ensure, Context, Result};
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     path::{Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -216,14 +216,18 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         check_url(url)?;
     }
 
-    step("host checks", || {
+    let _lock = step("host checks", || {
         capture(podman().arg("--version")).context("podman is not installed")?;
         wayland_socket()?;
         if bay.containment == Containment::Kvm {
             OpenOptions::new().read(true).write(true).open("/dev/kvm").context("cannot open /dev/kvm: enable virtualization and add yourself to the kvm group")?;
         }
-        ensure!(!running()?.iter().any(|n| n == name), "'{name}' is already running");
-        Ok(())
+        // One launcher per name. The lock is held until this function returns, and the kernel frees
+        // it if we die; `running` then still catches a session whose launcher is gone.
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+        let lock = File::create(PathBuf::from(dir).join(format!("airlock-{name}.lock")))?;
+        ensure!(lock.try_lock().is_ok() && !running()?.iter().any(|n| n == name), "'{name}' is already running");
+        Ok(lock)
     })?;
     let tag = step("images", || images::ensure(bay, false))?;
     let disk = match bay.containment {
@@ -261,14 +265,38 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
 /// because that launcher may no longer be alive.
 pub fn stop(name: &str) -> Result<()> {
     check_name(name)?;
-    ensure!(exists(&app_name(name)), "'{name}' is not running");
-    run(podman().args(["rm", "--force", "--time=3", &app_name(name)]).stdout(std::process::Stdio::null()))?;
+    ensure!(exists(&app_name(name)) || exists(&gateway_name(name)), "'{name}' is not running");
+    run(podman().args(["rm", "--force", "--time=3", "--ignore", &app_name(name)]).stdout(std::process::Stdio::null()))?;
     remove(&[&gateway_name(name)]);
     Ok(())
 }
 
-/// Names of bays that are running right now.
+/// Names of bays that are running right now. A gateway alone counts: its browser is still starting.
 pub fn running() -> Result<Vec<String>> {
     let out = capture(podman().args(["ps", "--format", "{{.Names}}"]))?;
-    Ok(out.lines().filter_map(|n| Some(n.strip_prefix("airlock-")?.strip_suffix("-app")?.to_string())).collect())
+    let mut names: Vec<String> = out.lines().filter_map(session_name).map(str::to_string).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// The bay a container belongs to, if it is one of ours.
+fn session_name(container: &str) -> Option<&str> {
+    let rest = container.strip_prefix("airlock-")?;
+    rest.strip_suffix("-app").or_else(|| rest.strip_suffix("-gw"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn container_names() {
+        for name in ["banking", "x-gw", "x-app", "tmp-4242"] {
+            assert_eq!(session_name(&app_name(name)), Some(name));
+            assert_eq!(session_name(&gateway_name(name)), Some(name));
+        }
+        assert_eq!(session_name("grafana"), None);
+        assert_eq!(session_name("airlock-banking"), None);
+    }
 }
