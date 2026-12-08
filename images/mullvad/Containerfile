@@ -1,0 +1,26 @@
+FROM airlock-base
+ARG VERSION=latest
+USER root
+# Official Mullvad Browser tarball. It is built and signed by the Tor Browser Developers key (fetched from
+# torproject.org by WKD and pinned by fingerprint). Mullvad's CDN only keeps the current release; old
+# versions come from the official GitHub releases.
+# The system-install marker makes the browser keep all data under $HOME instead of inside the (read-only)
+# install directory. The launcher skips start-mullvad-browser, which writes there.
+# The tarball is mode 700 throughout, hence the chmod.
+RUN if [ "$VERSION" = latest ]; then \
+      VERSION=$(curl -fsSL https://cdn.mullvad.net/browser/update_responses/update_1/release/download-linux-x86_64.json \
+                | sed -n 's/.*"version" : "\(.*\)".*/\1/p') \
+      && url=https://cdn.mullvad.net/browser/$VERSION; \
+    else url=https://github.com/mullvad/mullvad-browser/releases/download/$VERSION; fi \
+ && url="$url/mullvad-browser-linux-x86_64-$VERSION.tar.xz" \
+ && curl -fsSL "$url" -o /tmp/mb.tar.xz && curl -fsSL "$url.asc" -o /tmp/mb.tar.xz.asc \
+ && export GNUPGHOME=/tmp/gnupg && mkdir -m 700 $GNUPGHOME \
+ && gpg --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org \
+ && gpg --status-fd 1 --verify /tmp/mb.tar.xz.asc /tmp/mb.tar.xz \
+    | grep -q '^\[GNUPG:\] VALIDSIG .* EF6E286DDA85EA2A4BA7DE684E2C6E8793298290$' \
+ && tar -xf /tmp/mb.tar.xz -C /opt --no-same-owner \
+ && chmod -R go+rX /opt/mullvad-browser && touch /opt/mullvad-browser/Browser/system-install \
+ && gpgconf --kill all && rm -rf /tmp/mb.tar.xz /tmp/mb.tar.xz.asc $GNUPGHOME \
+ && printf '#!/bin/sh\nexec /opt/mullvad-browser/Browser/mullvadbrowser --no-remote "$@"\n' > /usr/local/bin/airlock-browser \
+ && chmod +x /usr/local/bin/airlock-browser
+USER 1000:1000

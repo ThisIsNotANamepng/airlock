@@ -1,0 +1,144 @@
+mod bay;
+mod gui;
+mod images;
+mod session;
+
+use anyhow::{bail, ensure, Context, Result};
+use bay::{Bay, Browser, Containment, Route};
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(version, about = "Launch browsers inside isolated, disposable sandboxes")]
+struct Cli {
+    /// With no command, the Airlock window opens
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args)]
+struct BayArgs {
+    /// Which browser to run
+    browser: Browser,
+    /// Browser version, or "latest"
+    #[arg(long, default_value = "latest")]
+    version: String,
+    /// kvm = virtual machine (strongest), podman = container (fastest)
+    #[arg(long, value_enum, default_value = "kvm")]
+    containment: Containment,
+    /// How the browser reaches the network
+    #[arg(long, value_enum, default_value = "direct")]
+    route: Route,
+    /// Your VPN's network interface, used by --route vpn
+    #[arg(long, default_value = "proton0")]
+    vpn_interface: String,
+    /// Podman only: do not give the browser the host GPU
+    #[arg(long)]
+    no_gpu: bool,
+}
+
+impl BayArgs {
+    fn into_bay(self, persistent: bool) -> Result<Bay> {
+        let vpn_interface = (self.route == Route::Vpn).then_some(self.vpn_interface);
+        let bay = Bay { browser: self.browser, version: self.version, containment: self.containment, route: self.route, vpn_interface, persistent, gpu: !self.no_gpu };
+        bay.check()?;
+        Ok(bay)
+    }
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run a throwaway browser: nothing is saved, everything is destroyed on exit
+    Run {
+        #[command(flatten)]
+        bay: BayArgs,
+        /// Page to open
+        url: Option<String>,
+    },
+    /// Save a browser setup under a name, to launch again later
+    New {
+        name: String,
+        #[command(flatten)]
+        bay: BayArgs,
+        /// Keep the browser profile between launches
+        #[arg(long)]
+        persistent: bool,
+    },
+    /// Launch a saved browser
+    Launch { name: String, url: Option<String> },
+    /// Stop a running browser
+    Stop { name: String },
+    /// List saved browsers
+    Ls,
+    /// Delete a saved browser and its profile data
+    Rm { name: String },
+    /// Build or update the images for a browser (--fresh picks up browser and system updates)
+    Build {
+        browser: Browser,
+        #[arg(long, default_value = "latest")]
+        version: String,
+        /// Rebuild from scratch instead of reusing what is already built
+        #[arg(long)]
+        fresh: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    let Some(command) = Cli::parse().command else { return gui::run() };
+    // Ctrl-C reaches podman directly; we only need to survive it so the session is cleaned up.
+    ctrlc::set_handler(|| {})?;
+    match command {
+        Command::Run { bay, url } => {
+            let bay = bay.into_bay(false)?;
+            session::launch(&format!("tmp-{}", std::process::id()), &bay, url.as_deref())
+        }
+        Command::New { name, bay, persistent } => {
+            bay::check_name(&name)?;
+            ensure!(!name.starts_with("tmp-"), "names starting with 'tmp-' are reserved for throwaway sessions");
+            let mut bays = bay::load()?;
+            ensure!(!bays.contains_key(&name), "a browser named '{name}' already exists");
+            bays.insert(name.clone(), bay.into_bay(persistent)?);
+            bay::save(&bays)?;
+            println!("saved browser '{name}'");
+            Ok(())
+        }
+        Command::Launch { name, url } => {
+            let bays = bay::load()?;
+            let bay = bays.get(&name).with_context(|| format!("no browser named '{name}'"))?;
+            session::launch(&name, bay, url.as_deref())
+        }
+        Command::Stop { name } => session::stop(&name),
+        Command::Ls => {
+            let running = session::running()?;
+            for (name, b) in bay::load()? {
+                println!(
+                    "{name:<20} {:<20} {:<10} {:<7} {:<7} {:<11} {}",
+                    bay::slug(&b.browser),
+                    b.version,
+                    bay::slug(&b.containment),
+                    bay::slug(&b.route),
+                    if b.persistent { "persistent" } else { "temporary" },
+                    if running.contains(&name) { "RUNNING" } else { "" },
+                );
+            }
+            Ok(())
+        }
+        Command::Rm { name } => {
+            let mut bays = bay::load()?;
+            ensure!(bays.contains_key(&name), "no browser named '{name}'");
+            if session::running()?.contains(&name) {
+                bail!("'{name}' is running; stop it first");
+            }
+            images::remove_home(&name)?;
+            bays.remove(&name);
+            bay::save(&bays)?;
+            println!("deleted browser '{name}' and its profile data");
+            Ok(())
+        }
+        Command::Build { browser, version, fresh } => {
+            let bay = Bay { browser, version, containment: Containment::Kvm, route: Route::Direct, vpn_interface: None, persistent: false, gpu: false };
+            bay.check()?;
+            println!("built {}", images::ensure(&bay, fresh)?);
+            Ok(())
+        }
+    }
+}

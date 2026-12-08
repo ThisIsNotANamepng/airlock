@@ -1,0 +1,13 @@
+FROM airlock-base
+ARG VERSION=latest
+USER root
+# Official LibreWolf apt repo. It keeps only the last few releases, so VERSION can pin one of those (e.g. 161.0-1).
+RUN curl -fsSL https://repo.librewolf.net/keyring.gpg -o /usr/share/keyrings/librewolf.gpg \
+ && echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/librewolf.gpg] https://repo.librewolf.net librewolf main' \
+      > /etc/apt/sources.list.d/librewolf.list \
+ && if [ "$VERSION" = latest ]; then pkg=librewolf; else pkg="librewolf=$VERSION*"; fi \
+ && apt-get update && apt-get install -y --no-install-recommends "$pkg" \
+ && rm -rf /var/lib/apt/lists/* \
+ && printf '#!/bin/sh\nexec librewolf --no-remote "$@"\n' > /usr/local/bin/airlock-browser \
+ && chmod +x /usr/local/bin/airlock-browser
+USER 1000:1000

@@ -1,0 +1,21 @@
+# Base for every browser image. The same image runs two ways:
+#   podman mode: the container runs /usr/local/bin/airlock-browser directly on the host Wayland socket
+#   kvm mode:    the image is flattened to a read-only disk and booted with init=/sbin/airlock-init
+FROM docker.io/library/debian:trixie-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl gnupg xz-utils bzip2 \
+      fonts-liberation fonts-noto-core fonts-noto-color-emoji \
+      libgtk-3-0t64 libdbus-glib-1-2 libasound2t64 libx11-xcb1 libnss3 libgbm1 libegl1 \
+      libgl1-mesa-dri libpci3 libxtst6 libxss1 libu2f-udev xdg-utils \
+      linux-image-amd64 udev kmod iproute2 cage seatd \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 1000 --shell /bin/sh user \
+ && ln -sf "$(ls /boot/vmlinuz-* | sort -V | tail -1)" /boot/vmlinuz \
+ && ln -sf "$(ls /boot/initrd.img-* | sort -V | tail -1)" /boot/initrd.img
+COPY airlock-init /sbin/airlock-init
+USER 1000:1000
+WORKDIR /home/user
+ENV HOME=/home/user
+ENTRYPOINT ["/usr/local/bin/airlock-browser"]

@@ -1,0 +1,268 @@
+//! One running browser. Every session is two containers:
+//!   gateway: owns the network namespace and enforces the route with a firewall
+//!   app:     the browser (podman mode) or QEMU running the browser VM (kvm mode),
+//!            joined to the gateway's network with no capabilities, so it cannot undo the rules
+
+use crate::bay::{check_name, check_url, slug, Bay, Containment, Route};
+use crate::images::{self, capture, podman, run};
+use anyhow::{ensure, Context, Result};
+use std::{
+    fs::OpenOptions,
+    path::{Path, PathBuf},
+    process::Command,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+fn gateway_name(name: &str) -> String {
+    format!("airlock-{name}-gw")
+}
+fn app_name(name: &str) -> String {
+    format!("airlock-{name}-app")
+}
+
+/// Print a status line. Write errors are ignored on purpose: when the window that started this
+/// session closes, its pipe goes away, and the session must keep running and still clean up.
+fn say(line: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+/// Print a preflight step in the fixed format the GUI also reads: "[ .. ]", then "[ ok ]" or "[fail]".
+fn step<T>(label: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    say(format_args!("[ .. ] {label}"));
+    match f() {
+        Ok(v) => {
+            say(format_args!("[ ok ] {label}"));
+            Ok(v)
+        }
+        Err(e) => {
+            say(format_args!("[fail] {label}: {e:#}"));
+            Err(e)
+        }
+    }
+}
+
+fn wayland_socket() -> Result<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    let display = std::env::var_os("WAYLAND_DISPLAY").context("WAYLAND_DISPLAY is not set: Airlock needs a Wayland session")?;
+    let socket = PathBuf::from(dir).join(display);
+    ensure!(socket.exists(), "Wayland socket {} not found", socket.display());
+    Ok(socket)
+}
+
+fn exists(container: &str) -> bool {
+    podman().args(["container", "exists", container]).status().is_ok_and(|s| s.success())
+}
+
+fn remove(containers: &[&str]) {
+    let _ = podman().args(["rm", "--force", "--time=0", "--ignore"]).args(containers).output();
+}
+
+/// Removes the session's containers when dropped, so every exit path cleans up.
+struct Cleanup(String);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        remove(&[&app_name(&self.0), &gateway_name(&self.0)]);
+    }
+}
+
+fn start_gateway(name: &str, bay: &Bay) -> Result<()> {
+    let gw = gateway_name(name);
+    let mut cmd = podman();
+    cmd.args(["run", "--detach", "--name", &gw, "--cap-drop=all", "--security-opt=no-new-privileges"]);
+    cmd.arg(format!("--env=ROUTE={}", slug(&bay.route)));
+    // --no-map-gw: the namespace's gateway address must not lead to the host's loopback.
+    match bay.route {
+        Route::Direct => cmd.args(["--network=pasta:--no-map-gw", "--cap-add=NET_ADMIN"]),
+        Route::Vpn => {
+            let address = vpn_address(bay.vpn_interface.as_deref().context("vpn route without an interface")?)?;
+            // slirp4netns, not pasta: it refuses a connection when it cannot bind the VPN address,
+            // where pasta would fall back to the normal connection. So a dropped VPN means no network.
+            cmd.arg(format!("--network=slirp4netns:outbound_addr={address},cidr={VPN_NET}.0/24,enable_ipv6=false,allow_host_loopback=false"));
+            cmd.arg(format!("--dns={VPN_NET}.3")).arg("--cap-add=NET_ADMIN")
+        }
+        // tor drops from root to its own user, which needs the three extra capabilities.
+        Route::Tor => cmd.args(["--network=pasta:--no-map-gw,-4", "--cap-add=NET_ADMIN,SETUID,SETGID,CHOWN"]),
+    };
+    cmd.arg(images::gateway_tag());
+    capture(&mut cmd).context("starting the gateway")?;
+
+    let (marker, limit) = match bay.route {
+        Route::Tor => ("Bootstrapped 100%", 180),
+        _ => ("ready", 20),
+    };
+    wait(limit, &format!("gateway did not report '{marker}'"), || {
+        let logs = podman().args(["logs", &gw]).output()?;
+        let text = format!("{}{}", String::from_utf8_lossy(&logs.stdout), String::from_utf8_lossy(&logs.stderr));
+        if text.contains(marker) {
+            return Ok(true);
+        }
+        let running = capture(podman().args(["inspect", "--format", "{{.State.Running}}", &gw]))?;
+        ensure!(running == "true", "gateway stopped: {}", text.trim().lines().last().unwrap_or("no output"));
+        Ok(false)
+    })?;
+
+    Ok(())
+}
+
+/// The private network slirp4netns gives a vpn session; its .3 address is the DNS forwarder.
+const VPN_NET: &str = "10.143.0";
+
+/// The IPv4 address of the host's VPN interface, after checking traffic really leaves through it.
+fn vpn_address(iface: &str) -> Result<String> {
+    let out = capture(Command::new("ip").args(["-4", "-o", "addr", "show", "dev", iface])).unwrap_or_default();
+    let address = out
+        .split_whitespace()
+        .skip_while(|w| *w != "inet")
+        .nth(1)
+        .and_then(|cidr| cidr.split('/').next())
+        .filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+        .with_context(|| format!("VPN interface '{iface}' is not up: connect your VPN first"))?;
+    // Binding the address stops traffic when the VPN is down; this catches a VPN that is up but
+    // not carrying internet traffic (split tunnelling), where the binding alone would not help.
+    let route = capture(Command::new("ip").args(["-4", "route", "get", "1.1.1.1", "from", address]))?;
+    ensure!(
+        route.split_whitespace().skip_while(|w| *w != "dev").nth(1) == Some(iface),
+        "the VPN on '{iface}' is connected but internet traffic is not routed through it"
+    );
+    Ok(address.to_string())
+}
+
+/// Poll `check` until it returns true, or fail with `what` after `seconds`.
+fn wait(seconds: u64, what: &str, mut check: impl FnMut() -> Result<bool>) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if check()? {
+            return Ok(());
+        }
+        ensure!(Instant::now() < deadline, "{what} within {seconds}s");
+        sleep(Duration::from_millis(300));
+    }
+}
+
+/// Options shared by both kinds of app container.
+fn app_command(name: &str) -> Result<Command> {
+    let socket = wayland_socket()?;
+    let mut cmd = podman();
+    // Detached, so the session does not depend on whoever is reading our output.
+    cmd.args(["run", "--detach", "--name", &app_name(name)]);
+    cmd.arg(format!("--network=container:{}", gateway_name(name)));
+    cmd.args(["--cap-drop=all", "--security-opt=no-new-privileges", "--read-only"]);
+    // Host user becomes uid 1000 inside; keep-groups carries the kvm and render group memberships.
+    cmd.args(["--userns=keep-id:uid=1000,gid=1000", "--group-add=keep-groups"]);
+    cmd.args(["--tmpfs=/tmp", "--tmpfs=/run/user/1000:U,mode=700"]);
+    cmd.arg(format!("--volume={}:/run/user/1000/wayland-0", socket.display()));
+    cmd.args(["--env=XDG_RUNTIME_DIR=/run/user/1000", "--env=WAYLAND_DISPLAY=wayland-0"]);
+    Ok(cmd)
+}
+
+fn podman_app(name: &str, bay: &Bay, tag: &str, url: Option<&str>) -> Result<Command> {
+    let mut cmd = app_command(name)?;
+    cmd.args(["--env=MOZ_ENABLE_WAYLAND=1", "--shm-size=2g"]);
+    // Browsers sandbox their own renderers with a user namespace plus chroot, and podman's seccomp
+    // filter only lets chroot through when SYS_CHROOT is in the container's set. The browser runs as
+    // uid 1000 with no-new-privileges, so it never actually holds the capability outside its own sandbox.
+    cmd.arg("--cap-add=SYS_CHROOT");
+    if bay.persistent {
+        cmd.arg(format!("--volume={}:/home/user", images::home_dir(name)?.display()));
+    } else {
+        cmd.arg("--tmpfs=/home/user:U,mode=700");
+    }
+    if bay.gpu && PathBuf::from("/dev/dri").exists() {
+        cmd.arg("--device=/dev/dri");
+    }
+    cmd.arg(tag);
+    cmd.args(url);
+    Ok(cmd)
+}
+
+fn kvm_app(name: &str, bay: &Bay, disk: &Path, url: Option<&str>) -> Result<Command> {
+    let mut cmd = app_command(name)?;
+    cmd.args(["--env=GDK_BACKEND=wayland", "--env=XDG_CACHE_HOME=/tmp", "--device=/dev/kvm"]);
+    cmd.arg(format!("--volume={}:/vm:ro", disk.display()));
+    if bay.persistent {
+        cmd.arg(format!("--volume={}:/home.img", images::home_disk(name)?.display()));
+    }
+    cmd.arg(images::vmm_tag());
+
+    let cpus = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    let mut append = "root=/dev/vda ro rootfstype=ext4 net.ifnames=0 init=/sbin/airlock-init console=ttyS0 quiet loglevel=3".to_string();
+    if let Some(url) = url {
+        append.push_str(&format!(" airlock.url={url}"));
+    }
+    // shortcut: fixed 4 GiB guest and 1600x1000 screen, make them bay settings when someone needs it.
+    cmd.args(["-nodefaults", "-no-user-config", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "4G"]);
+    cmd.args(["-smp", &cpus.to_string(), "-name", &format!("Airlock - {name}")]);
+    cmd.args(["-kernel", "/vm/vmlinuz", "-initrd", "/vm/initrd.img", "-append", &append]);
+    cmd.args(["-drive", "file=/vm/rootfs.img,format=raw,if=virtio,readonly=on"]);
+    if bay.persistent {
+        cmd.args(["-drive", "file=/home.img,format=raw,if=virtio"]);
+    }
+    // shortcut: QEMU user-mode network, IPv4 only; switch to passt if throughput ever matters.
+    cmd.args(["-netdev", "user,id=n0,ipv6=off", "-device", "virtio-net-pci,netdev=n0"]);
+    cmd.args(["-device", "virtio-vga,xres=1600,yres=1000", "-display", "gtk,gl=off,zoom-to-fit=on,show-menubar=off"]);
+    cmd.args(["-device", "virtio-tablet-pci", "-device", "virtio-keyboard-pci", "-serial", "stdio"]);
+    cmd.args(["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]);
+    Ok(cmd)
+}
+
+/// Run a bay until its browser exits. Blocks; cleans up both containers on every path.
+pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
+    check_name(name)?;
+    bay.check()?;
+    if let Some(url) = url {
+        check_url(url)?;
+    }
+
+    step("host checks", || {
+        capture(podman().arg("--version")).context("podman is not installed")?;
+        wayland_socket()?;
+        if bay.containment == Containment::Kvm {
+            OpenOptions::new().read(true).write(true).open("/dev/kvm").context("cannot open /dev/kvm: enable virtualization and add yourself to the kvm group")?;
+        }
+        ensure!(!exists(&app_name(name)), "'{name}' is already running");
+        Ok(())
+    })?;
+    let tag = step("images", || images::ensure(bay, false))?;
+    let disk = match bay.containment {
+        Containment::Kvm => Some(step("guest disk", || images::guest_disk(bay, &tag))?),
+        Containment::Podman => None,
+    };
+
+    remove(&[&gateway_name(name)]); // a leftover from a crashed session
+    let _cleanup = Cleanup(name.to_string());
+    step(&format!("route {}", slug(&bay.route)), || start_gateway(name, bay))?;
+
+    let mut cmd = match &disk {
+        Some(disk) => kvm_app(name, bay, disk, url)?,
+        None => podman_app(name, bay, &tag, url)?,
+    };
+    step("launch", || capture(&mut cmd))?;
+    // Blocks until the browser exits, the bay is stopped, or Ctrl-C ends the wait.
+    let code = podman().args(["wait", &app_name(name)]).stderr(std::process::Stdio::null()).output();
+    let code = code.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if !matches!(code.as_str(), "0" | "") {
+        // The container is about to be removed; keep the end of its output so a crash can be diagnosed.
+        if let Ok(logs) = podman().args(["logs", "--tail=15", &app_name(name)]).output() {
+            say(format_args!("{}{}", String::from_utf8_lossy(&logs.stdout), String::from_utf8_lossy(&logs.stderr)));
+        }
+        say(format_args!("browser exited with status {code}"));
+    }
+    drop(_cleanup);
+    say(format_args!("[ ok ] session ended, sandbox destroyed"));
+    Ok(())
+}
+
+/// Stop a running bay. The blocked `launch` then cleans up.
+pub fn stop(name: &str) -> Result<()> {
+    check_name(name)?;
+    ensure!(exists(&app_name(name)), "'{name}' is not running");
+    run(podman().args(["rm", "--force", "--time=3", &app_name(name)]).stdout(std::process::Stdio::null()))
+}
+
+/// Names of bays that are running right now.
+pub fn running() -> Result<Vec<String>> {
+    let out = capture(podman().args(["ps", "--format", "{{.Names}}"]))?;
+    Ok(out.lines().filter_map(|n| Some(n.strip_prefix("airlock-")?.strip_suffix("-app")?.to_string())).collect())
+}

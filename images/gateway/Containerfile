@@ -1,0 +1,8 @@
+# Gateway: owns the session's network namespace and enforces the route.
+# The browser container joins this netns with no capabilities, so it cannot change these rules.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nftables tor iproute2 \
+ && rm -rf /var/lib/apt/lists/*
+COPY gateway.sh /usr/local/bin/gateway
+ENTRYPOINT ["/usr/local/bin/gateway"]

@@ -1,0 +1,49 @@
+#!/bin/sh
+# PID 1 inside the KVM guest. Root is read-only; everything writable is tmpfs,
+# except /home/user when a persistent profile disk is attached as /dev/vdb.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=1777 tmpfs /var/tmp
+mkdir -p /dev/shm /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t devpts devpts /dev/pts
+
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger --action=add
+udevadm settle --timeout=10
+
+if [ -b /dev/vdb ]; then
+    mount -o nosuid,nodev /dev/vdb /home/user || { echo "airlock: cannot mount profile disk"; echo o > /proc/sysrq-trigger; sleep 5; }
+else
+    mount -t tmpfs -o nosuid,nodev,uid=1000,gid=1000,mode=700 tmpfs /home/user
+fi
+
+# QEMU user-mode network uses fixed addresses, so no DHCP client is needed.
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+echo 'nameserver 10.0.2.3' > /run/resolv.conf
+mount --bind /run/resolv.conf /etc/resolv.conf
+
+mkdir -p /run/user/1000 && chown 1000:1000 /run/user/1000 && chmod 700 /run/user/1000
+seatd -u user &
+i=0; while [ ! -S /run/seatd.sock ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+
+# The launcher validated the address already; re-check here so nothing else can become a browser flag.
+url=$(sed -n 's/.*[[:space:]]airlock\.url=\([^[:space:]]*\).*/\1/p' /proc/cmdline)
+case "$url" in http://* | https://*) ;; *) url= ;; esac
+
+cd /home/user
+# pixman: software compositing, the guest has no GPU by design.
+setpriv --reuid 1000 --regid 1000 --init-groups --no-new-privs \
+    env HOME=/home/user USER=user XDG_RUNTIME_DIR=/run/user/1000 WLR_RENDERER=pixman \
+        WLR_NO_HARDWARE_CURSORS=1 MOZ_ENABLE_WAYLAND=1 \
+    cage -s -- /usr/local/bin/airlock-browser ${url:+"$url"}
+echo "airlock: browser exited ($?)"
+
+sync
+umount /home/user 2>/dev/null
+echo 1 > /proc/sys/kernel/sysrq
+echo o > /proc/sysrq-trigger
+sleep 30

@@ -1,0 +1,9 @@
+# Runs QEMU for kvm mode, and builds the guest disks (e2fsprogs). Putting QEMU in a capability-less container sandboxes the VMM itself
+# and puts its network sockets behind the session gateway's firewall.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends e2fsprogs qemu-system-x86 qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 1000 user
+USER 1000:1000
+ENTRYPOINT ["qemu-system-x86_64"]
