@@ -177,12 +177,14 @@ impl App {
 
     /// Validate the form and write it to disk. Returns the bay's name.
     fn save(&mut self) -> anyhow::Result<String> {
+        // Start from the file, not from what this window read earlier: the command line may have changed it.
+        let mut bays = bay::load()?;
         let name = match &self.selected {
             Some(name) => name.clone(),
             None => {
                 bay::check_name(&self.name)?;
                 anyhow::ensure!(!self.name.starts_with("tmp-"), "names starting with 'tmp-' are reserved");
-                anyhow::ensure!(!self.bays.contains_key(&self.name), "a browser named '{}' already exists", self.name);
+                anyhow::ensure!(!bays.contains_key(&self.name), "a browser named '{}' already exists", self.name);
                 self.name.clone()
             }
         };
@@ -190,7 +192,6 @@ impl App {
             self.draft.vpn_interface = None;
         }
         self.draft.check()?;
-        let mut bays = self.bays.clone();
         bays.insert(name.clone(), self.draft.clone());
         bay::save(&bays)?;
         self.bays = bays;
@@ -335,7 +336,7 @@ impl App {
         let Some(name) = self.selected.clone() else { return Ok(()) };
         anyhow::ensure!(!self.is_running(&name), "'{name}' is running; stop it first");
         crate::images::remove_home(&name)?;
-        let mut bays = self.bays.clone();
+        let mut bays = bay::load()?;
         bays.remove(&name);
         bay::save(&bays)?;
         self.bays = bays;
@@ -603,6 +604,22 @@ mod tests {
         }
     }
 
+    /// Run `f` with an empty, private data directory.
+    fn with_data_dir<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("airlock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&dir.join("airlock"))));
+        match old {
+            Some(old) => std::env::set_var("XDG_DATA_HOME", old),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        result.unwrap_or_else(|e| std::panic::resume_unwind(e))
+    }
+
     #[test]
     fn sessions_started_elsewhere_are_rechecked() {
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -612,6 +629,26 @@ mod tests {
         assert!(app.is_running("audit-ghost"));
         let _ = app.update(Message::Select(Some("audit-ghost".to_string())));
         assert!(!app.is_running("audit-ghost"), "still shown as running after a click");
+    }
+
+    #[test]
+    fn saving_keeps_bays_added_by_another_process() {
+        with_data_dir(|_| {
+            let mut app = app(&[], None); // the window opened when nothing was saved yet
+            bay::save(&[("from-terminal".to_string(), blank())].into()).unwrap(); // `airlock new` meanwhile
+            app.name = "from-window".to_string();
+            app.save().unwrap();
+            assert_eq!(bay::load().unwrap().keys().collect::<Vec<_>>(), ["from-terminal", "from-window"]);
+            assert_eq!(app.bays.keys().collect::<Vec<_>>(), ["from-terminal", "from-window"]);
+
+            bay::save(&[("from-terminal".to_string(), blank()), ("from-window".to_string(), blank()), ("later".to_string(), blank())].into()).unwrap();
+            app.delete().unwrap(); // deletes the selected bay, "from-window"
+            assert_eq!(bay::load().unwrap().keys().collect::<Vec<_>>(), ["from-terminal", "later"]);
+
+            app.select(None);
+            app.name = "later".to_string(); // a name this window has not seen, but the file has
+            assert!(app.save().is_err(), "overwrote a bay saved by another process");
+        });
     }
 
     #[test]
