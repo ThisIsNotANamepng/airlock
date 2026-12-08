@@ -14,6 +14,7 @@ cargo build --release
 
 The first launch of each browser builds its image, which takes a few minutes.
 `airlock build <browser> --fresh` rebuilds from scratch; run it to pick up browser and system updates.
+Airlock warns at launch when an image is more than 14 days old.
 
 ## How a session is built
 

@@ -212,6 +212,9 @@ fn kvm_app(name: &str, bay: &Bay, disk: &Path, url: Option<&str>) -> Result<Comm
     Ok(cmd)
 }
 
+/// Browsers ship security fixes every few weeks; warn when an image is older than this many days.
+const STALE_DAYS: u64 = 14;
+
 /// Run a bay until its browser exits. Blocks; cleans up both containers on every path.
 pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
     check_name(name)?;
@@ -234,6 +237,12 @@ pub fn launch(name: &str, bay: &Bay, url: Option<&str>) -> Result<()> {
         Ok(lock)
     })?;
     let tag = step("images", || images::ensure(bay, false))?;
+    // An image is built once and then reused, so nothing else would say that the browser in it has aged.
+    if let Some(days) = images::age_days(&tag).ok().filter(|days| *days > STALE_DAYS) {
+        let version = if bay.version == "latest" { String::new() } else { format!(" --version {}", bay.version) };
+        say(format_args!("warning: this browser image is {days} days old and is missing security updates since then"));
+        say(format_args!("warning: update it with: airlock build {}{version} --fresh", slug(&bay.browser)));
+    }
     let disk = match bay.containment {
         Containment::Kvm => Some(step("guest disk", || images::guest_disk(bay, &tag))?),
         Containment::Podman => None,

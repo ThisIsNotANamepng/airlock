@@ -118,6 +118,13 @@ pub fn ensure(bay: &Bay, fresh: bool) -> Result<String> {
     Ok(tag)
 }
 
+/// How many days ago an image was built.
+pub fn age_days(tag: &str) -> Result<u64> {
+    let built: u64 = capture(podman().args(["image", "inspect", "--format", "{{.Created.Unix}}", tag]))?.parse()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    Ok(now.saturating_sub(built) / 86_400)
+}
+
 /// Run a shell script inside the vmm image, which carries the disk tools.
 fn disk_tool(mounts: &[String], script: &str) -> Result<()> {
     let mut cmd = podman();
