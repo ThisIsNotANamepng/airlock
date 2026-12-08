@@ -353,8 +353,9 @@ impl App {
     fn delete(&mut self) -> anyhow::Result<()> {
         let Some(name) = self.selected.clone() else { return Ok(()) };
         anyhow::ensure!(!self.is_running(&name), "'{name}' is running; stop it first");
-        crate::images::remove_home(&name)?;
+        // Read the list first: if that fails, nothing has been erased yet.
         let mut bays = bay::load()?;
+        crate::images::remove_home(&name)?;
         bays.remove(&name);
         bay::save(&bays)?;
         self.bays = bays;
@@ -707,6 +708,17 @@ mod tests {
         assert!(app.stopping.is_empty());
         assert!(!app.is_running("audit-ghost"), "the list of running browsers was not rechecked");
         assert_eq!(app.error.as_deref(), Some("podman said no"));
+    }
+
+    #[test]
+    fn a_failed_delete_keeps_the_profile() {
+        with_data_dir(|data| {
+            std::fs::create_dir_all(data.join("homes/keep")).unwrap();
+            std::fs::write(data.join("bays.toml"), "this is not a bay list").unwrap();
+            let mut app = app(&["keep"], Some("keep"));
+            assert!(app.delete().is_err());
+            assert!(data.join("homes/keep").exists(), "the profile was erased although the bay could not be deleted");
+        });
     }
 
     #[test]
